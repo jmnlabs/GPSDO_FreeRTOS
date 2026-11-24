@@ -1,7 +1,7 @@
 /**
  * gpsdo_cli.cpp — vCliTask — Serial / Bluetooth command line interface
  *
- * Part of GPSDO v1.08.71rt
+ * Part of GPSDO v1.10.73rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -33,6 +33,9 @@
 #include "gpsdo_settings_store.h"
 #include "gpsdo_ubx_timtp.h"
 #include "gpsdo_span.h"
+#include "gpsdo_holdmodel.h"
+#include "gpsdo_gnss.h"
+#include "gpsdo_ubx_mon_core.h"   /* UBXM_SYS_*, for GNSS */
 #include <Arduino.h>
 #include <string.h>
 #include <stdlib.h>
@@ -116,6 +119,10 @@ static void cli_reject(const char *msg)
 
 static void cli_autosaved(settings_partial_t grp, const char *members)
 {
+    if (g_test_mode) {                 /* refused before it got here - cli_test_refuses() */
+        cli_puts("  [not saved - test mode: "); cli_puts(members); cli_putln("]");
+        return;
+    }
     if (settings_save_partial(grp)) {
         cli_puts("  [auto-saved: "); cli_puts(members); cli_putln("]");
     } else {
@@ -124,26 +131,77 @@ static void cli_autosaved(settings_partial_t grp, const char *members)
     }
 }
 
+/* TEST (build 72): the commands refused in test mode, before they change
+ * anything. ALWAYS: the saves, the erases and the restore, which write the
+ * flash. CAL: the calibrations, which drive the DAC themselves - CT and LC
+ * store what they find, too. WITH AN ARGUMENT: the settings that save
+ * themselves (cli_autosaved(), kf_store_save()); bare, they only report, and
+ * still may. tools/hosttests/testmode_test.py holds these lists to the
+ * handlers: one that saves and is not here fails it. */
+static const char *const TEST_REFUSE_ALWAYS[] = { "ES", "EE", "EL", "CR" };
+static const char *const TEST_REFUSE_CAL[]    = { "C", "CT", "LC" };
+static const char *const TEST_REFUSE_SETTING[] = {
+    "DV", "AV", "VS", "BL", "WU", "SPL", "LT", "TO", "TZ", "PO", "AO",
+    "SV", "SVT", "SVA", "HM", "GI", "GE", "GC", "CD", "GNSS",
+    "KR", "KQ", "KT", "KC", "KF" };
+#define TEST_N(a) (sizeof(a) / sizeof((a)[0]))
+
+/* 0: let through; TEST_REFUSE_FLASH: it writes the flash;
+ * TEST_REFUSE_CALIB: a calibration, which drives the DAC itself. */
+enum { TEST_REFUSE_FLASH = 1, TEST_REFUSE_CALIB = 2 };
+static int cli_test_refuses(const char *verb, const char *arg)
+{
+    for (size_t i = 0; i < TEST_N(TEST_REFUSE_ALWAYS); i++)
+        if (cli_ieq(verb, TEST_REFUSE_ALWAYS[i])) return TEST_REFUSE_FLASH;
+    for (size_t i = 0; i < TEST_N(TEST_REFUSE_CAL); i++)
+        if (cli_ieq(verb, TEST_REFUSE_CAL[i])) return TEST_REFUSE_CALIB;
+    if (arg == NULL) return 0;
+    /* HM RESET forgets what the model learned, in RAM only: through. */
+    if (cli_ieq(verb, "HM") && cli_ieq(arg, "RESET")) return 0;
+    for (size_t i = 0; i < TEST_N(TEST_REFUSE_SETTING); i++)
+        if (cli_ieq(verb, TEST_REFUSE_SETTING[i])) return TEST_REFUSE_FLASH;
+    /* LRN R resets the learned data and stores it, SPAN CLR forgets a stored
+     * calibration; LRN 0 / 1 and the other SPAN forms write nothing. */
+    if (cli_ieq(verb, "LRN") && (arg[0] == 'R' || arg[0] == 'r')) return TEST_REFUSE_FLASH;
+    if (cli_ieq(verb, "SPAN") && (arg[0] == 'C' || arg[0] == 'c')) return TEST_REFUSE_FLASH;
+    return 0;
+}
+
 static void cli_manual_save(const char *escmd)
 {
     if (s_cli_rejected) {
         cli_putln("  [not saved — value out of range; accepted range shown above]");
         return;
     }
-    cli_puts("  [not saved — run '"); cli_puts(escmd); cli_putln("' to keep it]");
+    cli_puts("  [not saved — run '"); cli_puts(escmd);
+    /* test mode (TEST, build 72) refuses ES until it ends */
+    cli_putln(g_test_mode ? "' after TEST OFF to keep it]" : "' to keep it]");
 }
 
-static void cli_putint(int v)
+/* NUMBERS: cli_putint() / cli_putfloat() print the number and leave the line
+ * open; cli_putintln() / cli_putfloatln() print it and end the line (build
+ * 72). Up to build 71 the first two always ended the line, while most callers
+ * went on with " Ki=" or " counts)" on the same one: LL, LP, FA, LRN, SAW and
+ * the Lars parameters came out with every number at the end of a line and
+ * the rest of its line below it, and LTO / LTR, which end with text, ran into
+ * the next reply. */
+static void cli_putnum_s(const char *tmp, bool eol)
 {
-    static char tmp[14];
-    ltoa((long)v, tmp, 10);
     cli_quiet();
     if (xSemaphoreTake(xSerialMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         CLI_SERIAL.print(tmp);
-        CLI_SERIAL.print("\r\n");
+        if (eol) CLI_SERIAL.print("\r\n");
         xSemaphoreGive(xSerialMutex);
     }
 }
+static void cli_putint_e(int v, bool eol)
+{
+    static char tmp[14];
+    ltoa((long)v, tmp, 10);
+    cli_putnum_s(tmp, eol);
+}
+static void cli_putint(int v)   { cli_putint_e(v, false); }
+static void cli_putintln(int v) { cli_putint_e(v, true);  }
 /* Print a UTC offset as +h:mm / -h:mm. Always signed and always with the
  * minutes, so "+9:30" and "+9:00" line up and nobody has to wonder whether
  * a bare "+9" meant 9:00 or a truncated 9:30. */
@@ -183,6 +241,64 @@ static bool cli_parse_offset(const char *s, int16_t *out)
     return true;
 }
 
+/* A whole number, followed by nothing or by a space (build 72): "GE of" is a
+ * typo for OFF and "CD 50ns" a typo for 50, and neither may write 0 to the
+ * receiver the way atol() would read them. *rest is the next word, or "". */
+static bool cli_whole(const char *s, long *v, const char **rest)
+{
+    char *e = NULL;
+    const long r = strtol(s, &e, 10);
+    if (e == s || (*e != '\0' && *e != ' ')) return false;
+    while (*e == ' ') e++;
+    *v = r; *rest = e;
+    return true;
+}
+
+/* GE GC CD GNSS on a receiver that has taken no UBX since boot (build 72). */
+static void cli_ubx_note(void)
+{
+    if (!g_ubx_ok)
+        cli_putln("    (but this receiver has taken no UBX command since boot: nothing is sent to it)");
+}
+
+/* The receiver's report - GI, and GE GC CD GNSS without an argument: its
+ * integrity, identity and settings, then the survey-in and the last restart
+ * (build 72). */
+static void cli_gnss_report(void)
+{
+    gnss_report(cli_putln);
+    gnss_survey_report(cli_putln);
+}
+
+#ifdef GPSDO_GPS_TIMING
+/* Metres with up to three decimals, an "m" straight after them allowed: "1",
+ * "0.5", "2.25m" (SVA, build 72). Into whole millimetres, so nothing is
+ * rounded; "1.2345", "1,5" and "2 m" are refused, never read as something
+ * else. */
+static bool cli_metres_mm(const char *s, uint32_t *mm)
+{
+    uint32_t m = 0, frac = 0;
+    int nm = 0, nd = 0;
+    while (*s >= '0' && *s <= '9') {
+        if (m > 100000u) return false;
+        m = m * 10u + (uint32_t)(*s++ - '0'); nm++;
+    }
+    if (*s == '.') {
+        s++;
+        while (*s >= '0' && *s <= '9') {
+            if (nd == 3) return false;
+            frac = frac * 10u + (uint32_t)(*s++ - '0'); nd++;
+        }
+    }
+    if (nm == 0 && nd == 0) return false;
+    if (*s == 'm' || *s == 'M') s++;
+    if (*s != '\0') return false;
+    for (; nd < 3; nd++) frac *= 10u;
+    *mm = m * 1000u + frac;
+    return true;
+}
+#endif
+
 /* x.xxe-NN, built by hand.
  *
  * This file prints no floats through printf — Float printf has to be enabled in
@@ -218,17 +334,14 @@ static uint8_t cli_exact_bits(uint32_t steps)
     return b;
 }
 
-static void cli_putfloat(float v, int dec)
+static void cli_putfloat_e(float v, int dec, bool eol)
 {
     static char tmp[24];
     dtostrf(v, -1, dec, tmp);
-    cli_quiet();
-    if (xSemaphoreTake(xSerialMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-        CLI_SERIAL.print(tmp);
-        CLI_SERIAL.print("\r\n");
-        xSemaphoreGive(xSerialMutex);
-    }
+    cli_putnum_s(tmp, eol);
 }
+static void cli_putfloat(float v, int dec)   { cli_putfloat_e(v, dec, false); }
+static void cli_putfloatln(float v, int dec) { cli_putfloat_e(v, dec, true);  }
 
 /* Shared with control.cpp / gpsdo_tasks.cpp */
 extern float   g_pressure_offset;
@@ -242,6 +355,109 @@ extern bool    g_svin_enabled;
 extern void persist_save(void);
 extern void persist_recall(void);
 extern void persist_erase(void);
+
+/* -----------------------------------------------------------------------
+ * Settings backup and restore - EB / EL (build 72)
+ *
+ * EB prints the stored settings record as text a PC can keep in a file:
+ *
+ *     EB: settings record, 428 bytes, layout 6, crc32 1A2B3C4D
+ *     EB 0000 <up to 24 bytes as hex>
+ *     ...
+ *     EB: end
+ *
+ * and EL takes it back, a line at a time, each answered with the offset the
+ * next one must carry, so the sender can pace itself and nothing is lost in
+ * a full receive buffer:
+ *
+ *     EL 0000 <hex>          ->  EL: 0018 ok
+ *     ...
+ *     EL END 01AC 1A2B3C4D   ->  EL: restored 428 bytes ...
+ *
+ * The lines must come in order (offset 0 starts again), the length and the
+ * CRC-32 (the zip one, as zlib.crc32 computes it) must match, and only then
+ * is anything written. 24 bytes a line keeps a line under the 63 characters
+ * the command buffer holds.
+ *
+ * The four helpers below are pure (no globals, no I/O) and are lifted out by
+ * tools/hosttests/extract.py for setbak_test. */
+#define SB_LINE_BYTES 24u
+
+static uint32_t sb_crc32(const uint8_t *p, uint16_t n)
+{
+    uint32_t c = 0xFFFFFFFFUL;
+    for (uint16_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (uint8_t k = 0; k < 8u; k++)
+            c = (c & 1u) ? (0xEDB88320UL ^ (c >> 1)) : (c >> 1);
+    }
+    return c ^ 0xFFFFFFFFUL;
+}
+
+/* A hex number of 1..8 digits, then a space or the end. */
+static bool sb_hex_u32(const char *s, const char **rest, uint32_t *v)
+{
+    uint32_t x = 0; int d = 0;
+    for (; ; s++, d++) {
+        const char c = *s;
+        uint8_t h;
+        if      (c >= '0' && c <= '9') h = (uint8_t)(c - '0');
+        else if (c >= 'A' && c <= 'F') h = (uint8_t)(c - 'A' + 10);
+        else if (c >= 'a' && c <= 'f') h = (uint8_t)(c - 'a' + 10);
+        else break;
+        if (d >= 8) return false;
+        x = (x << 4) | h;
+    }
+    if (d == 0 || (*s != '\0' && *s != ' ')) return false;
+    while (*s == ' ') s++;
+    *v = x;
+    if (rest) *rest = s;
+    return true;
+}
+
+/* Pairs of hex digits to the end of the string, at most max bytes. */
+static bool sb_hex_bytes(const char *s, uint8_t *out, uint16_t max, uint16_t *n)
+{
+    uint16_t k = 0;
+    while (*s) {
+        uint8_t b = 0;
+        for (int i = 0; i < 2; i++) {
+            const char c = s[i];
+            uint8_t h;
+            if      (c >= '0' && c <= '9') h = (uint8_t)(c - '0');
+            else if (c >= 'A' && c <= 'F') h = (uint8_t)(c - 'A' + 10);
+            else if (c >= 'a' && c <= 'f') h = (uint8_t)(c - 'a' + 10);
+            else return false;                  /* odd count ends here too */
+            b = (uint8_t)((b << 4) | h);
+        }
+        if (k >= max) return false;
+        out[k++] = b;
+        s += 2;
+    }
+    *n = k;
+    return k > 0u;
+}
+
+/* One EB data line: "EB 0018 <hex>". out holds 8 + 2 * SB_LINE_BYTES + 1. */
+static void sb_fmt_line(const uint8_t *rec, uint16_t n, uint16_t off, char *out)
+{
+    static const char HX[] = "0123456789ABCDEF";
+    char *p = out;
+    *p++ = 'E'; *p++ = 'B'; *p++ = ' ';
+    for (int sh = 12; sh >= 0; sh -= 4) *p++ = HX[(off >> sh) & 0x0F];
+    *p++ = ' ';
+    for (uint16_t i = off; i < n && i < (uint16_t)(off + SB_LINE_BYTES); i++) {
+        *p++ = HX[rec[i] >> 4];
+        *p++ = HX[rec[i] & 0x0F];
+    }
+    *p = '\0';
+}
+
+/* The record on its way in or out. One buffer for both: an EB in the middle
+ * of a restore abandons the restore. */
+static uint8_t  s_sb_buf[SETTINGS_MAX_BYTES];
+static uint16_t s_sb_have = 0;
+static bool     s_sb_open = false;
 
 /* -----------------------------------------------------------------------
  * Help text
@@ -260,7 +476,7 @@ static void print_help(void)
     cli_putln("  T [baud]    GPS tunnel on USB (300s; opt. GPS UART baud for u-center)");
     cli_putln("  SP <n>      Set PWM DAC directly (1-65535)");
     cli_putln("  DAC [PWM|DITH|EXT]  output path (no arg = report + Vctl check)");
-    cli_putln("  DV [v]      volts at full code for 'commanded' (3.30 = PWM, 5.00 = AD5680)");
+    cli_putln("  DV [v]      volts at full code for 'commanded' (3.30 = PWM, 4.096 = AD5680)");
     cli_putln("  AV [x]      ADC divide ratio for 'measured' (1.00 = direct)");
     cli_putln("  VS [VCC|VREF]  what the PA0 divider is jumpered to (auto-saved)");
     cli_putln("  SPAN [CLR FULL|REDUCED]  EFC span jumper (PB14): K per position");
@@ -272,6 +488,13 @@ static void print_help(void)
     cli_putln("  RH / RD     Human readable / Tab Delimited reporting");
     cli_putln("  RP / RR     Report Pause / Report Resume");
     cli_putln("  MH / MD     Mode Holdover / Mode Disciplined");
+    cli_putln("  TEST [ON|OFF]  test mode: loop off, DAC by hand (SP up dp), no flash writes");
+    cli_putln("  HM [0|1|2]  holdover model: report; 0 off, 1 auto (default), 2 on (auto-saved)");
+    cli_putln("  HM X BMP|AHT|INA|LM75|OFF  HM P 0|1  HM A 0|1  HM TAU min  HM MEM h  HM RESET");
+    cli_putln("  GI [0|ANT JAM SPOOF|ALL]  GNSS integrity: report; faults that start a holdover");
+    cli_putln("  GE [deg|OFF]  elevation mask; GC [dBHz|OFF] per-satellite C/N0 floor");
+    cli_putln("  CD [ns [user_ns]|OFF]  antenna cable delay (moves the PPS); GNSS [GPS,GAL,..|OFF]");
+    cli_putln("  GR [HOT|WARM|COLD]  restart the receiver and set it up again (loop holds over)");
     cli_putln("  LA <0-13>   Loop Algorithm select");
     cli_putln("              10=LTIC 3-stage, 11=LTIC-Lars, 12=multi-level accum");
     cli_putln("  LP [n]      List PID Parameters (algo n or current)");
@@ -299,20 +522,22 @@ static void print_help(void)
     cli_putln("  LD [val]    Damping");
     cli_putln("  LTC [s]     Time Constant (loop, 1-600 s)");
     cli_putln("  LFD [n]     Filter Divisor (pre-filter = LTC/this)");
-    cli_putln("  LTO [adc]   TIC Offset (phase target, ADC counts)");
+    cli_putln("  LTO [V]     TIC Offset (phase target, volts)");
     cli_putln("  LPL [ns]    lock Phase Limit (window)");
     cli_putln("  LPF [n]     lock Factor (hold = LPF*LTC seconds)");
     cli_putln("  LTK [val]   Temp coefficient (feed-forward; 0=off)");
-    cli_putln("  LTR [adc]   Temp Reference (ADC counts)");
+    cli_putln("  LTR [V]     Temp Reference (volts)");
     cli_putln("     (credit: Lars Walenius' original PI GPSDO loop)");
     cli_putln("  WU 0|1        - OCXO warmup on boot (saved with ES)");
     cli_putln("  SPL 0|1       - boot animation: 1=full show, 0=static (saved with ES)");
     cli_putln("  LRN 0|1|R     - self-learning drift/damping (R=reset, saved; 0/1: ES FLAGS)");
     cli_putln("  LCV [V]     ACQ centring target (0=range mid)");
     cli_putln("  AP          Arm picDIV");
-    cli_putln("  ES [obj]    Save settings to flash ring (obj: TZ/PID/LTIC/FLAGS/ALGO12/ALGO/PO)");
+    cli_putln("  ES [obj]    Save settings to flash ring (obj: TZ/PID/LTIC/FLAGS/ALGO/PO/HM/GNSS)");
     cli_putln("  ER          Recall settings (flash ring)");
     cli_putln("  EE          Erase settings (reset to defaults)");
+    cli_putln("  EB          Backup: print the stored settings record (hex, crc32)");
+    cli_putln("  EL <off> <hex> / EL END <len> <crc32>  Restore a record printed by EB");
     cli_putln("-- Algo 12 (multi-level accumulator) --");
     cli_putln("  MG [v]      Gain LSB/ns (0 = auto from CT)");
     cli_putln("  MR [n]      Force a correction at level n (0-10)");
@@ -337,7 +562,8 @@ static void print_help(void)
     cli_putln("  TO <n|A>    Fixed UTC offset (h or h:mm) or Auto (EU only)");
     cli_putln("  TZ <zone>   Timezone with DST, e.g. TZ Adelaide  (H TZ)");
 #ifdef GPSDO_GPS_TIMING
-    cli_putln("  SV <0|1>    Survey-in / Time Mode on timing rx (saved by ES)");
+    cli_putln("  SV <0|1>    Survey-in / Time Mode on timing rx (auto-saved; next survey-in)");
+    cli_putln("  SVT [s|DEF] SVA [m|DEF]  survey-in minimum time / accuracy limit (next survey)");
 #endif
     cli_putln("  SW          Stack watermarks, heap, uptime source, MCU ppm");
 }
@@ -377,7 +603,7 @@ static void print_help_tz(void)
     cli_putln("                   the EU DST rule. Europe only — elsewhere it");
     cli_putln("                   gives whole hours and no DST.");
     cli_putln("  LT 0|1           show UTC or local time");
-    cli_putln("  ES [obj]         save settings to flash ring (obj: TZ/PID/LTIC/FLAGS/ALGO12/ALGO/PO)");
+    cli_putln("  ES [obj]         save settings to flash ring (obj: TZ/PID/LTIC/FLAGS/ALGO/PO/HM/GNSS)");
 }
 
 /* -----------------------------------------------------------------------
@@ -431,6 +657,37 @@ static void cli_warn_ltic_cal(void)
 }
 #endif
 
+/* A recall, and what follows from one: shared by ER and by a restore (EL). */
+static void cli_recall_apply(void)
+{
+    /* What the recall changes in the holdover model and the receiver
+     * settings must reach them (build 72): the model relearns only if its
+     * inputs changed, and the receiver is sent only what differs - a
+     * CFG-GNSS sent again may restart its tracking. */
+    const uint8_t  xs = g_hm_xsrc;     const bool hp = g_hm_use_p, ha = g_hm_use_age;
+    const uint16_t tau = g_hm_tau_min, mem = g_hm_mem_h;
+    const bool     es = g_gnss_elev_set; const int8_t ev = g_gnss_elev;
+    const uint8_t  mc = g_gnss_mincno, sy = g_gnss_sys;
+    const bool     ts = g_tp_set; const int16_t tc = g_tp_cable_ns; const int32_t tu = g_tp_user_ns;
+    persist_recall();
+    /* In test mode (TEST, build 72) the code is the test's: the recall put
+     * the stored one in pwm_output without writing the DAC, so the displays
+     * would show a code the pin does not hold, and up / dp would step from
+     * it. */
+    if (g_test_mode && xSemaphoreTake(xCtrlMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        gCtrl.pwm_output = gpsdo_dac_last16();
+        xSemaphoreGive(xCtrlMutex);
+    }
+    if (xs != g_hm_xsrc || hp != g_hm_use_p || ha != g_hm_use_age ||
+        tau != g_hm_tau_min || mem != g_hm_mem_h)
+        hm_request_reset("settings recalled");
+    uint8_t j = 0;
+    if (es != g_gnss_elev_set || ev != g_gnss_elev || mc != g_gnss_mincno) j |= GNSS_APPLY_MASKS;
+    if (ts != g_tp_set || tc != g_tp_cable_ns || tu != g_tp_user_ns)       j |= GNSS_APPLY_DELAYS;
+    if (sy != g_gnss_sys)                                                  j |= GNSS_APPLY_SYS;
+    if (j) gnss_request_apply(j);
+}
+
 static void dispatch(char *line)
 {
     /* Strip trailing whitespace / CR */
@@ -452,6 +709,20 @@ static void dispatch(char *line)
             while (*arg == ' ') arg++;
             if (*arg == '\0') arg = NULL;
             break;
+        }
+    }
+
+    /* Test mode (TEST, build 72) writes nothing to the flash: a command that
+     * would is refused here, before it changes anything - and so is a
+     * calibration, which would take the DAC from the operator. */
+    if (g_test_mode) {
+        const int why = cli_test_refuses(verb, arg);
+        if (why) {
+            cli_puts(verb);
+            cli_putln(why == TEST_REFUSE_CALIB
+                      ? ": not in test mode - a calibration moves the DAC itself (TEST OFF first)"
+                      : ": not in test mode - it writes to the flash (TEST OFF first)");
+            return;
         }
     }
 
@@ -502,13 +773,10 @@ static void dispatch(char *line)
     if (cli_ieq(verb, "DAC")) {
         /* Every line is assembled whole and emitted with one cli_putln().
          *
-         * Building it from cli_puts() + cli_putfloat() fragments comes out
-         * broken on the wire: cli_putfloat() always terminates its own
-         * line, so a number lands alone and its units land on the next
-         * line. It is a line printer, not an inline formatter.
-         *
-         * Assembling here also takes the serial mutex once per line, so
-         * another task's output cannot interleave mid-sentence. */
+         * Written when cli_putfloat() still ended its own line (up to build
+         * 71), so fragments came out broken on the wire. It no longer does,
+         * but assembling here still takes the serial mutex once per line,
+         * so another task's output cannot interleave mid-sentence. */
         char l[96], b1[16], b2[16];
         uint32_t c24 = gpsdo_dac_last24();
         double   f16 = gpsdo_dac_last16f();
@@ -531,6 +799,7 @@ static void dispatch(char *line)
                 cli_reject(l);
                 return;
             }
+            if (want != g_dac_path) hm_request_reset("DAC path");
             g_dac_path = want;
             /* Re-issue the code the loop last asked for, so the newly selected
              * path is driving the same voltage the old one was rather than
@@ -634,9 +903,9 @@ static void dispatch(char *line)
              * catches that without ever firing on a scale error.
              *
              * The commanded side is scaled by g_dac_vref (DV), not a
-             * hard-coded 3.3 V: on a 5 V external DAC a fixed 3.3 V
-             * under-states commanded by 1.5x and cries wolf on every
-             * reading. */
+             * hard-coded 3.3 V: on the AD5680 boards (4.096 V) a fixed 3.3 V
+             * under-states commanded by 1.24x and cries wolf over the top
+             * of the range. */
             double vc = ((double)v16 / 65536.0) * g_dac_vref;
             dtostrf(vc, -1, 4, b2);
             snprintf(l, sizeof(l), "  Vctl: %s V measured, %s V commanded", b1, b2);
@@ -752,8 +1021,9 @@ static void dispatch(char *line)
 
         if (gpsdo_dac_fine_available()) {
             cli_putln("  fine: ACTIVE - sub-LSB corrections are applied, not");
-            cli_putln("        truncated. Coarse writes (CT, LC, SP, holdover,");
-            cli_putln("        ramps) clear the fraction by design.");
+            cli_putln("        truncated. Coarse writes (CT, LC, SP, algo 9's");
+            cli_putln("        holdover, ramps) clear the fraction by design; the");
+            cli_putln("        holdover model (HM) writes it whole.");
         } else {
             cli_putln("  fine: inactive - the output resolves 16 bits, so the");
             cli_putln("        fraction is carried but rounded away on the pin.");
@@ -765,8 +1035,8 @@ static void dispatch(char *line)
      *
      * DV states what full code means at the output the firmware is steering:
      * the PWM paths run from the 3.3 V rail (the default), an external DAC
-     * from its own reference — 5.00 for the AD5680 boards. AV states the
-     * divide ratio between the measured node and the ADC pin, 1.00 = direct.
+     * from its own reference (4.096 on the AD5680 boards: an ADR4540). AV is
+     * the divide ratio between the measured node and the ADC pin, 1 = direct.
      * Together they turn the DAC report's commanded-against-measured check
      * from a PWM-board assumption into a statement about THIS board. Both
      * save immediately with the ALGO block — the same partial the DAC path
@@ -787,7 +1057,7 @@ static void dispatch(char *line)
         }
         double v = atof(arg);
         if (isDV) {
-            if (v < 2.50 || v > 5.50) {
+            if (!(v >= 2.50 && v <= 5.50)) {   /* this form refuses "nan" too */
                 cli_reject("DV: 2.50..5.50 V (3.30 = the PWM model)");
                 return;
             }
@@ -797,7 +1067,7 @@ static void dispatch(char *line)
             dtostrf(v, -1, 3, b1);
             snprintf(l, sizeof(l), "DV: commanded now scaled at %s V full code", b1);
         } else {
-            if (v < 1.00 || v > 10.00) {
+            if (!(v >= 1.00 && v <= 10.00)) {
                 cli_reject("AV: 1.00..10.00 (divide ratio at the ADC pin)");
                 return;
             }
@@ -989,6 +1259,10 @@ static void dispatch(char *line)
                 return;
             }
         }
+        if (gnss_restart_busy()) {
+            cli_putln("T: not while the receiver restarts (GR) - try again when it is done");
+            return;
+        }
         xEventGroupSetBits(xSysEvents, EVT_TUNNEL_MODE);
         cli_putln("Switching to GPS tunnel mode (bridge on USB)");
         return;
@@ -1033,6 +1307,111 @@ static void dispatch(char *line)
             xSemaphoreGive(xCtrlMutex);
         }
         cli_putln("Switching to Disciplined Mode");
+        return;
+    }
+
+    /* ---- TEST [ON|OFF] - test mode (build 72) ----
+     * The loop off and the DAC the operator's: SP, up and dp move it, to
+     * measure the span window and the like. Nothing is written to the flash
+     * meanwhile: the commands that would are refused (cli_test_refuses()), and
+     * the ring refuses any write that got past them. TEST OFF puts back the
+     * code the test began at and turns the loop on, which takes it up as after
+     * a holdover; the frequency averages start again. Every display says so
+     * while it lasts. In RAM only: a reboot ends it. */
+    if (cli_ieq(verb, "TEST")) {
+        static uint32_t s_t_code24 = 0;
+        static uint16_t s_t_pwm = 0;
+        static uint32_t s_t_since = 0;
+        char t[100];
+        if (arg == NULL) {
+            if (!g_test_mode) {
+                cli_putln("TEST: off - the loop runs (TEST ON: test mode)");
+            } else {
+                snprintf(t, sizeof(t), "TEST: on for %lu min - the DAC at %u, %u before the test;"
+                         " nothing written to the flash", (unsigned long)((millis() - s_t_since) / 60000u),
+                         (unsigned)gpsdo_dac_last16(), (unsigned)s_t_pwm);
+                cli_putln(t);
+            }
+            return;
+        }
+        const bool on  = cli_ieq(arg, "ON")  || cli_ieq(arg, "1");
+        const bool off = cli_ieq(arg, "OFF") || cli_ieq(arg, "0");
+        if (!on && !off) {
+            cli_reject("TEST [ON|OFF] - test mode: the loop off, the DAC by hand, no flash writes");
+            return;
+        }
+        if (on == g_test_mode) {
+            cli_putln(on ? "TEST: on already" : "TEST: off already");
+            return;
+        }
+        /* A calibration asked for counts as one running: the control task
+         * may already be on its way into it (CT prints before it sets
+         * g_calib_active), and it would then sweep the DAC in the test. */
+        const bool calib = g_calib_active ||
+            (xEventGroupGetBits(xSysEvents) &
+             (EVT_NEED_CALIBRATION | EVT_NEED_TUNE | EVT_NEED_LTIC_CAL)) != 0u;
+        if (on && (calib || g_warmup_active)) {
+            cli_putln(calib ? "TEST: not during a calibration"
+                            : "TEST: not during the OCXO warm-up");
+            return;
+        }
+        /* A save asked for just before (ES LTIC, the end of an LC, a span
+         * move): the live store makes it on the control task's next tick,
+         * which test mode would hold back until TEST OFF - and lose to a
+         * reboot that ended the test. */
+        if (on && live_store_save_pending()) {
+            cli_putln("TEST: a save to the flash is under way - try again");
+            return;
+        }
+        /* TEST OFF asks for the frequency flush first: the averages hold the
+         * test's codes, and a step taken on them right after OFF - a pulse
+         * came, and the control task had not yet seen it - would undo the
+         * restore. must_adjust goes with it, and the step waits for the
+         * flush too (gpsdo_control.cpp), so the first step comes on averages
+         * of the restored code alone. */
+        if (!on) {
+            if (xSemaphoreTake(xFreqMutex, pdMS_TO_TICKS(50)) != pdTRUE) {
+                cli_putln("TEST: busy - try again");
+                return;
+            }
+            gFreq.flush_requested = true;
+            gFreq.must_adjust     = false;
+            xSemaphoreGive(xFreqMutex);
+        }
+        if (xSemaphoreTake(xCtrlMutex, pdMS_TO_TICKS(50)) != pdTRUE) {
+            cli_putln("TEST: busy - try again");
+            return;
+        }
+        if (on) {
+            s_t_code24 = gpsdo_dac_last24();
+            s_t_pwm    = gCtrl.pwm_output;
+            strncpy(gCtrl.trendstr, "TEST", sizeof(gCtrl.trendstr));
+            gCtrl.trendstr[sizeof(gCtrl.trendstr) - 1] = '\0';
+            g_test_mode = true;
+            xSemaphoreGive(xCtrlMutex);
+            s_t_since = millis();
+            snprintf(t, sizeof(t), "TEST: test mode ON - the loop is off, the DAC holds %u",
+                     (unsigned)s_t_pwm);
+            cli_putln(t);
+            cli_putln("  SP, up and dp move it, and nothing is written to the flash. TEST OFF");
+            cli_putln("  puts this code back and turns the loop on again.");
+        } else {
+            live_store_note_manual();          /* as SP: a code the loop did not set */
+            span_note_manual();
+            gpsdo_dac_write24(s_t_code24);
+            gCtrl.pwm_output = s_t_pwm;
+            /* No word until the loop's first step, as at boot: the one from
+             * before the test is stale, and a LOCK would turn the TFT green
+             * while no step has run since. */
+            strcpy(gCtrl.trendstr, " ___");
+            const bool hold = gCtrl.holdover_mode;
+            g_test_mode = false;
+            xSemaphoreGive(xCtrlMutex);
+            snprintf(t, sizeof(t), "TEST: test mode OFF after %lu min - the DAC back at %u, %s",
+                     (unsigned long)((millis() - s_t_since) / 60000u), (unsigned)s_t_pwm,
+                     hold ? "still in holdover" : "the loop on");
+            cli_putln(t);
+        }
         return;
     }
 
@@ -1083,7 +1462,7 @@ static void dispatch(char *line)
             gpsdo_dac_write16(gCtrl.pwm_output);
             xSemaphoreGive(xCtrlMutex);
         }
-        cli_puts("PWM+1: "); cli_putint(gCtrl.pwm_output);
+        cli_puts("PWM+1: "); cli_putintln(gCtrl.pwm_output);
         return;
     }
     if (cli_ieq(verb, "up10")) {
@@ -1094,7 +1473,7 @@ static void dispatch(char *line)
             gpsdo_dac_write16(gCtrl.pwm_output);
             xSemaphoreGive(xCtrlMutex);
         }
-        cli_puts("PWM+10: "); cli_putint(gCtrl.pwm_output);
+        cli_puts("PWM+10: "); cli_putintln(gCtrl.pwm_output);
         return;
     }
     if (cli_ieq(verb, "dp1")) {
@@ -1105,7 +1484,7 @@ static void dispatch(char *line)
             gpsdo_dac_write16(gCtrl.pwm_output);
             xSemaphoreGive(xCtrlMutex);
         }
-        cli_puts("PWM-1: "); cli_putint(gCtrl.pwm_output);
+        cli_puts("PWM-1: "); cli_putintln(gCtrl.pwm_output);
         return;
     }
     if (cli_ieq(verb, "dp10")) {
@@ -1116,7 +1495,7 @@ static void dispatch(char *line)
             gpsdo_dac_write16(gCtrl.pwm_output);
             xSemaphoreGive(xCtrlMutex);
         }
-        cli_puts("PWM-10: "); cli_putint(gCtrl.pwm_output);
+        cli_puts("PWM-10: "); cli_putintln(gCtrl.pwm_output);
         return;
     }
 
@@ -1124,7 +1503,7 @@ static void dispatch(char *line)
     if (cli_ieq(verb, "SP")) {
         if (arg == NULL) {
             cli_puts("No value. Default PWM: ");
-            cli_putint(DEFAULT_PWM_OUTPUT);
+            cli_putintln(DEFAULT_PWM_OUTPUT);
             if (xSemaphoreTake(xCtrlMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
                 live_store_note_manual();
                 gCtrl.pwm_output = DEFAULT_PWM_OUTPUT;
@@ -1142,19 +1521,23 @@ static void dispatch(char *line)
                     gpsdo_dac_write16(gCtrl.pwm_output);
                     xSemaphoreGive(xCtrlMutex);
                 }
-                cli_puts("PWM set: "); cli_putint((int)v);
+                cli_puts("PWM set: "); cli_putintln((int)v);
             } else {
                 cli_reject("SP: value must be 1..65535");
             }
         }
-        if (arg != NULL) cli_manual_save("ES ALGO");
+        /* In test mode (TEST, build 72) the code is the test's: TEST OFF
+         * puts back the one it began at, so there is nothing to keep. */
+        if (arg != NULL && g_test_mode && !s_cli_rejected)
+            cli_putln("  [test mode - TEST OFF puts back the code the test began at]");
+        else if (arg != NULL) cli_manual_save("ES ALGO");
         return;
     }
 
     /* ---- LA <0-12> ---- */
     if (cli_ieq(verb, "LA")) {
         if (arg == NULL) {
-            cli_puts("Algorithm: "); cli_putint(gCtrl.active_algo);
+            cli_puts("Algorithm: "); cli_putintln(gCtrl.active_algo);
         } else {
             int v = atoi(arg);
             if (v == 10) {
@@ -1233,7 +1616,7 @@ static void dispatch(char *line)
                     gCtrl.active_algo = (uint8_t)v;
                     xSemaphoreGive(xCtrlMutex);
                 }
-                cli_puts("Algorithm: "); cli_putint(v);
+                cli_puts("Algorithm: "); cli_putintln(v);
             } else {
                 cli_reject("LA: 0..13 (10=LTIC 3-stage, 11=LTIC-Lars, 12=multi-level, 13=Kalman)");
             }
@@ -1263,13 +1646,13 @@ static void dispatch(char *line)
             cli_putln("");
             cli_puts("  blend BC=");   cli_putfloat((float)g_blend_crossover, 4);
             cli_puts(" BS=");          cli_putfloat((float)g_blend_scale, 4);
-            cli_puts("  IL=");         cli_putfloat((float)g_pid[8].I_LIMIT, 1);
+            cli_puts("  IL=");         cli_putfloatln((float)g_pid[8].I_LIMIT, 1);
             return;
         }
         if (n == 9) {
             cli_putln("Algo 9 NN — fixed network weights; only these apply:");
             cli_puts("  NS="); cli_putfloat((float)g_nn_max_step, 1);
-            cli_puts("  IL="); cli_putfloat((float)g_pid[9].I_LIMIT, 1);
+            cli_puts("  IL="); cli_putfloatln((float)g_pid[9].I_LIMIT, 1);
             return;
         }
 
@@ -1278,13 +1661,15 @@ static void dispatch(char *line)
         cli_putfloat((float)g_pid[n].Kp, 4);
         cli_puts("  Ki="); cli_putfloat((float)g_pid[n].Ki, 6);
         cli_puts("  Kd="); cli_putfloat((float)g_pid[n].Kd, 3);
-        cli_puts("  IL="); cli_putfloat((float)g_pid[n].I_LIMIT, 1);
+        cli_puts("  IL="); cli_putfloatln((float)g_pid[n].I_LIMIT, 1);
         return;
     }
 
     /* ---- KP/KI/KD/IL n val — set PID param for algo n ----
      * arg format: "n val" (e.g. "3 100.5")
-     * Split arg into algo number and float value. */
+     * Split arg into algo number and float value. A value set, or one
+     * refused, ends with the save hint, as BC, BS and NS do (build 73; up to
+     * build 72 these four said nothing about ES PID). */
     if (cli_ieq(verb, "KP") || cli_ieq(verb, "KI") ||
         cli_ieq(verb, "KD") || cli_ieq(verb, "IL"))
     {
@@ -1308,7 +1693,7 @@ static void dispatch(char *line)
             else if (vk == 'D') cur = g_pid[n].Kd;
             else                cur = g_pid[n].I_LIMIT;
             char tmp[48]; snprintf(tmp, sizeof(tmp), "Algo %d %s=", n, verb);
-            cli_puts(tmp); cli_putfloat((float)cur, 6);
+            cli_puts(tmp); cli_putfloatln((float)cur, 6);
             return;
         }
 
@@ -1316,15 +1701,18 @@ static void dispatch(char *line)
         bool ok_range = true;
         if (cli_ieq(verb, "IL")) {
             /* I_LIMIT valid for algos 3-9, range 100..100000 */
-            if (n < 3 || n > 9 || val < 100.0 || val > 100000.0) ok_range = false;
+            if (n < 3 || n > 9 || !(val >= 100.0 && val <= 100000.0)) ok_range = false;
         } else {
             /* KP/KI/KD valid for algos 3-7, range 0..100000 */
-            if (n < 3 || n > 7 || val < 0.0 || val > 100000.0) ok_range = false;
+            if (n < 3 || n > 7 || !(val >= 0.0 && val <= 100000.0)) ok_range = false;
         }
+        char tmp[48];
         if (!ok_range) {
-            cli_puts(verb);
-            if (cli_ieq(verb, "IL")) cli_putln(": algo 3-9, val 100..100000");
-            else                         cli_putln(": algo 3-7, val 0..100000");
+            snprintf(tmp, sizeof(tmp), "%s: %s", verb,
+                     cli_ieq(verb, "IL") ? "algo 3-9, val 100..100000"
+                                         : "algo 3-7, val 0..100000");
+            cli_reject(tmp);
+            cli_manual_save("ES PID");
             return;
         }
 
@@ -1335,8 +1723,9 @@ static void dispatch(char *line)
         else if (vk2 == 'D') g_pid[n].Kd      = val;
         else                 g_pid[n].I_LIMIT  = val;
 
-        char tmp[48]; snprintf(tmp, sizeof(tmp), "Algo %d %s=", n, verb);
-        cli_puts(tmp); cli_putfloat((float)val, 6);
+        snprintf(tmp, sizeof(tmp), "Algo %d %s=", n, verb);
+        cli_puts(tmp); cli_putfloatln((float)val, 6);
+        cli_manual_save("ES PID");
         return;
     }
 
@@ -1354,10 +1743,10 @@ static void dispatch(char *line)
         else if (cli_ieq(verb,"LAT")) { fp=&g_ltic.acq_threshold_ns;lo=0.001f;hi=1e9f;    lbl="acq_thresh_ns"; }
         else if (cli_ieq(verb,"LDT")) { fp=&g_ltic.dpll_lock_thresh;lo=1e-13f;hi=1.0f;    lbl="dpll_lock_thr"; }
         if (fp) {
-            if (arg == NULL) { cli_puts(lbl); cli_puts("="); cli_putfloat(*fp, 6); }
+            if (arg == NULL) { cli_puts(lbl); cli_puts("="); cli_putfloatln(*fp, 6); }
             else {
                 double v = atof(arg);
-                if (v >= lo && v <= hi) { *fp = (float)v; cli_puts(lbl); cli_puts("="); cli_putfloat((float)v, 6); }
+                if (v >= lo && v <= hi) { *fp = (float)v; cli_puts(lbl); cli_puts("="); cli_putfloatln((float)v, 6); }
                 else { cli_puts(verb); cli_putln(": out of range"); }
             }
             return;
@@ -1390,10 +1779,10 @@ static void dispatch(char *line)
              * fields outright means touching the settings block, which is
              * item 21's job and wants SETTINGS_VER. */
             const bool inert = (pid == &g_ltic.acq) && (k == 'I' || k == 'D');
-            if (arg == NULL) { cli_puts(which); cli_puts(" "); cli_puts(kn); cli_puts("="); cli_putfloat((float)*tgt, 6); }
+            if (arg == NULL) { cli_puts(which); cli_puts(" "); cli_puts(kn); cli_puts("="); cli_putfloatln((float)*tgt, 6); }
             else {
                 double v = atof(arg);
-                if (v >= rlo && v <= rhi) { *tgt = v; cli_puts(which); cli_puts(" "); cli_puts(kn); cli_puts("="); cli_putfloat((float)v, 6); }
+                if (v >= rlo && v <= rhi) { *tgt = v; cli_puts(which); cli_puts(" "); cli_puts(kn); cli_puts("="); cli_putfloatln((float)v, 6); }
                 else { cli_puts(verb); cli_putln(": out of range"); }
             }
             if (inert) {
@@ -1406,10 +1795,10 @@ static void dispatch(char *line)
     }
     /* ---- LIV [val] — LOCK update interval [s] ---- */
     if (cli_ieq(verb, "LIV")) {
-        if (arg == NULL) { cli_puts("lock_interval_s="); cli_putint(g_ltic.lock_interval_s); }
+        if (arg == NULL) { cli_puts("lock_interval_s="); cli_putintln(g_ltic.lock_interval_s); }
         else {
             long v = atol(arg);
-            if (v >= 1 && v <= 600) { g_ltic.lock_interval_s = (uint16_t)v; cli_puts("lock_interval_s="); cli_putint((int)v); }
+            if (v >= 1 && v <= 600) { g_ltic.lock_interval_s = (uint16_t)v; cli_puts("lock_interval_s="); cli_putintln((int)v); }
             else cli_reject("LIV: 1..600 s (LOCK correction interval)");
         }
         if (arg != NULL) cli_manual_save("ES LTIC");
@@ -1494,7 +1883,7 @@ static void dispatch(char *line)
             cli_putln(g_ltic.polarity == 0 ? " (not set - loop holds)" : "");
         } else {
             int v = atoi(arg);
-            if (v == -1 || v == 0 || v == 1) { g_ltic.polarity = (int8_t)v; cli_puts("polarity="); cli_putint(v); }
+            if (v == -1 || v == 0 || v == 1) { g_ltic.polarity = (int8_t)v; cli_puts("polarity="); cli_putintln(v); }
             else cli_reject("LPOL: -1, 0 (not set), or 1");
         }
         if (arg != NULL) cli_manual_save("ES LTIC");
@@ -1504,37 +1893,37 @@ static void dispatch(char *line)
     /* ---- LTIC-Lars (algo 11) parameters ---- */
     if (cli_ieq(verb, "LG")) {                 /* gain: 0=auto from CT, else manual */
         if (arg == NULL) {
-            if (g_lars.gain > 0.0f) { cli_puts("gain="); cli_putfloat(g_lars.gain, 3); }
+            if (g_lars.gain > 0.0f) { cli_puts("gain="); cli_putfloatln(g_lars.gain, 3); }
             else cli_putln("gain=0 (auto from CT calibration)");
         } else { float v = atof(arg);
             if (v >= 0.0f && v <= 10000.0f) {
                 g_lars.gain = v;
-                if (v > 0.0f) { cli_puts("gain="); cli_putfloat(v, 3); }
+                if (v > 0.0f) { cli_puts("gain="); cli_putfloatln(v, 3); }
                 else cli_putln("gain=0 (auto from CT calibration)");
             } else cli_reject("LG: 0..10000 (0=auto from CT, else manual VCO gain)"); }
         if (arg != NULL) cli_manual_save("ES LTIC");
         return;
     }
     if (cli_ieq(verb, "LD")) {                 /* damping */
-        if (arg == NULL) { cli_puts("damping="); cli_putfloat(g_lars.damping, 3); }
+        if (arg == NULL) { cli_puts("damping="); cli_putfloatln(g_lars.damping, 3); }
         else { float v = atof(arg);
-            if (v > 0.0f && v <= 1000.0f) { g_lars.damping = v; cli_puts("damping="); cli_putfloat(v, 3); }
+            if (v > 0.0f && v <= 1000.0f) { g_lars.damping = v; cli_puts("damping="); cli_putfloatln(v, 3); }
             else cli_reject("LD: 0..1000 (loop damping)"); }
         if (arg != NULL) cli_manual_save("ES LTIC");
         return;
     }
     if (cli_ieq(verb, "LTC")) {                /* time constant [s] */
-        if (arg == NULL) { cli_puts("time_const_s="); cli_putint(g_lars.time_const_s); }
+        if (arg == NULL) { cli_puts("time_const_s="); cli_putintln(g_lars.time_const_s); }
         else { long v = atol(arg);
-            if (v >= 1 && v <= 600) { g_lars.time_const_s = (uint16_t)v; cli_puts("time_const_s="); cli_putint((int)v); }
+            if (v >= 1 && v <= 600) { g_lars.time_const_s = (uint16_t)v; cli_puts("time_const_s="); cli_putintln((int)v); }
             else cli_reject("LTC: 1..600 s (loop time constant)"); }
         if (arg != NULL) cli_manual_save("ES LTIC");
         return;
     }
     if (cli_ieq(verb, "LFD")) {                /* filter divisor */
-        if (arg == NULL) { cli_puts("filter_div="); cli_putint(g_lars.filter_div); }
+        if (arg == NULL) { cli_puts("filter_div="); cli_putintln(g_lars.filter_div); }
         else { long v = atol(arg);
-            if (v >= 1 && v <= 100) { g_lars.filter_div = (uint8_t)v; cli_puts("filter_div="); cli_putint((int)v); }
+            if (v >= 1 && v <= 100) { g_lars.filter_div = (uint8_t)v; cli_puts("filter_div="); cli_putintln((int)v); }
             else cli_reject("LFD: 1..100 (pre-filter = time_const / this)"); }
         if (arg != NULL) cli_manual_save("ES LTIC");
         return;
@@ -1547,13 +1936,13 @@ static void dispatch(char *line)
          * a flash dump will show. */
         if (arg == NULL) {
             cli_puts("tic_offset="); cli_putfloat((float)adc_to_v(g_lars.tic_offset), 4);
-            cli_puts(" V ("); cli_putint(g_lars.tic_offset); cli_puts(" counts)");
+            cli_puts(" V ("); cli_putint(g_lars.tic_offset); cli_putln(" counts)");
         } else {
             double v = atof(arg);
             if (v >= 0.0 && v <= ADC_FULL_SCALE_V) {
                 g_lars.tic_offset = v_to_adc(v);
                 cli_puts("tic_offset="); cli_putfloat((float)adc_to_v(g_lars.tic_offset), 4);
-                cli_puts(" V ("); cli_putint(g_lars.tic_offset); cli_puts(" counts)");
+                cli_puts(" V ("); cli_putint(g_lars.tic_offset); cli_putln(" counts)");
                 cli_manual_save("ES LTIC");
             } else if (v > ADC_FULL_SCALE_V && v <= 4095.0) {
                 /* Almost certainly an old ADC-count value, typed from notes or
@@ -1570,25 +1959,25 @@ static void dispatch(char *line)
         return;
     }
     if (cli_ieq(verb, "LPL")) {                /* lock phase window [ns] */
-        if (arg == NULL) { cli_puts("lock_ns_lim="); cli_putint(g_lars.lock_ns_lim); }
+        if (arg == NULL) { cli_puts("lock_ns_lim="); cli_putintln(g_lars.lock_ns_lim); }
         else { long v = atol(arg);
-            if (v >= 1 && v <= 10000) { g_lars.lock_ns_lim = (uint16_t)v; cli_puts("lock_ns_lim="); cli_putint((int)v); }
+            if (v >= 1 && v <= 10000) { g_lars.lock_ns_lim = (uint16_t)v; cli_puts("lock_ns_lim="); cli_putintln((int)v); }
             else cli_reject("LPL: 1..10000 ns (lock phase window)"); }
         if (arg != NULL) cli_manual_save("ES LTIC");
         return;
     }
     if (cli_ieq(verb, "LPF")) {                /* lock factor */
-        if (arg == NULL) { cli_puts("lock_factor="); cli_putint(g_lars.lock_factor); }
+        if (arg == NULL) { cli_puts("lock_factor="); cli_putintln(g_lars.lock_factor); }
         else { long v = atol(arg);
-            if (v >= 1 && v <= 100) { g_lars.lock_factor = (uint8_t)v; cli_puts("lock_factor="); cli_putint((int)v); }
+            if (v >= 1 && v <= 100) { g_lars.lock_factor = (uint8_t)v; cli_puts("lock_factor="); cli_putintln((int)v); }
             else cli_reject("LPF: 1..100 (lock hold = factor * time_const)"); }
         if (arg != NULL) cli_manual_save("ES LTIC");
         return;
     }
     if (cli_ieq(verb, "LTK")) {                /* temp coefficient */
-        if (arg == NULL) { cli_puts("temp_coeff="); cli_putint(g_lars.temp_coeff); }
+        if (arg == NULL) { cli_puts("temp_coeff="); cli_putintln(g_lars.temp_coeff); }
         else { long v = atol(arg);
-            if (v >= -32000 && v <= 32000) { g_lars.temp_coeff = (int16_t)v; cli_puts("temp_coeff="); cli_putint((int)v); }
+            if (v >= -32000 && v <= 32000) { g_lars.temp_coeff = (int16_t)v; cli_puts("temp_coeff="); cli_putintln((int)v); }
             else cli_reject("LTK: -32000..32000 (temp feed-forward, DAC/ADC step)"); }
         if (arg != NULL) cli_manual_save("ES LTIC");
         return;
@@ -1596,13 +1985,13 @@ static void dispatch(char *line)
     if (cli_ieq(verb, "LTR")) {                /* temp reference [V] */
         if (arg == NULL) {                     /* volts at the face — see LTO */
             cli_puts("temp_ref="); cli_putfloat((float)adc_to_v(g_lars.temp_ref), 4);
-            cli_puts(" V ("); cli_putint(g_lars.temp_ref); cli_puts(" counts)");
+            cli_puts(" V ("); cli_putint(g_lars.temp_ref); cli_putln(" counts)");
         } else {
             double v = atof(arg);
             if (v >= 0.0 && v <= ADC_FULL_SCALE_V) {
                 g_lars.temp_ref = v_to_adc(v);
                 cli_puts("temp_ref="); cli_putfloat((float)adc_to_v(g_lars.temp_ref), 4);
-                cli_puts(" V ("); cli_putint(g_lars.temp_ref); cli_puts(" counts)");
+                cli_puts(" V ("); cli_putint(g_lars.temp_ref); cli_putln(" counts)");
                 cli_manual_save("ES LTIC");
             } else if (v > ADC_FULL_SCALE_V && v <= 4095.0) {
                 char t[72];
@@ -1737,10 +2126,10 @@ static void dispatch(char *line)
     }
     /* ---- LCV [volts] — ACQ centring target (0=use range middle) ---- */
     if (cli_ieq(verb, "LCV")) {
-        if (arg == NULL) { cli_puts("centre_v="); cli_putfloat(g_ltic.centre_v, 3); }
+        if (arg == NULL) { cli_puts("centre_v="); cli_putfloatln(g_ltic.centre_v, 3); }
         else {
             double v = atof(arg);
-            if (v >= 0.0 && v <= 3.3) { g_ltic.centre_v = (float)v; cli_puts("centre_v="); cli_putfloat((float)v, 3); }
+            if (v >= 0.0 && v <= 3.3) { g_ltic.centre_v = (float)v; cli_puts("centre_v="); cli_putfloatln((float)v, 3); }
             else cli_reject("LCV: 0..3.3 V (0=auto)");
         }
         if (arg != NULL) cli_manual_save("ES LTIC");
@@ -1806,12 +2195,12 @@ static void dispatch(char *line)
     /* ---- BC [val] — algo 8 Blend Crossover ---- */
     if (cli_ieq(verb, "BC")) {
         if (arg == NULL) {
-            cli_puts("Blend crossover: "); cli_putfloat((float)g_blend_crossover, 4);
+            cli_puts("Blend crossover: "); cli_putfloatln((float)g_blend_crossover, 4);
         } else {
             double v = atof(arg);
             if (v > 0.0 && v < 1.0) {
                 g_blend_crossover = v;
-                cli_puts("Blend crossover: "); cli_putfloat((float)v, 4);
+                cli_puts("Blend crossover: "); cli_putfloatln((float)v, 4);
             } else {
                 cli_reject("BC: value must be 0.0001..1.0");
             }
@@ -1823,12 +2212,12 @@ static void dispatch(char *line)
     /* ---- BS [val] — algo 8 Blend Scale ---- */
     if (cli_ieq(verb, "BS")) {
         if (arg == NULL) {
-            cli_puts("Blend scale: "); cli_putfloat((float)g_blend_scale, 4);
+            cli_puts("Blend scale: "); cli_putfloatln((float)g_blend_scale, 4);
         } else {
             double v = atof(arg);
             if (v > 0.0 && v < 1.0) {
                 g_blend_scale = v;
-                cli_puts("Blend scale: "); cli_putfloat((float)v, 4);
+                cli_puts("Blend scale: "); cli_putfloatln((float)v, 4);
             } else {
                 cli_reject("BS: value must be 0.0001..1.0");
             }
@@ -1840,12 +2229,12 @@ static void dispatch(char *line)
     /* ---- NS [val] — algo 9 NN max Step ---- */
     if (cli_ieq(verb, "NS")) {
         if (arg == NULL) {
-            cli_puts("NN max step: "); cli_putfloat((float)g_nn_max_step, 1);
+            cli_puts("NN max step: "); cli_putfloatln((float)g_nn_max_step, 1);
         } else {
             double v = atof(arg);
             if (v >= 1.0 && v <= 10000.0) {
                 g_nn_max_step = v;
-                cli_puts("NN max step: "); cli_putfloat((float)v, 1);
+                cli_puts("NN max step: "); cli_putfloatln((float)v, 1);
             } else {
                 cli_reject("NS: value must be 1..10000");
             }
@@ -1948,21 +2337,21 @@ static void dispatch(char *line)
         return;
     }
 
-    /* ---- SV [0|1] — survey-in (Time Mode) enable, saved by ES ---- */
+    /* ---- SV [0|1] — survey-in (Time Mode) enable, auto-saved (FLAGS); from
+     * the next survey-in: a GR, or a boot ---- */
     if (cli_ieq(verb, "SV")) {
 #ifdef GPSDO_GPS_TIMING
         if (arg == NULL) {
-            cli_puts("Survey-in (Time Mode): ");
-            cli_putln(g_svin_enabled ? "ENABLED" : "DISABLED");
-            cli_putln("(SV 1 = on, SV 0 = off; takes effect at next boot; auto-saved)");
+            gnss_survey_report(cli_putln);
+            cli_putln("(SV 1 = on, SV 0 = off; SVT / SVA set the limits; all at the next");
+            cli_putln(" survey-in - GR, or a reboot; auto-saved)");
         } else {
             int v = atoi(arg);
             if (v == 0 || v == 1) {
                 g_svin_enabled = (v == 1);
                 cli_puts("Survey-in: ");
-                cli_putln(g_svin_enabled ? "ENABLED (next boot)" : "DISABLED (next boot)");
+                cli_putln(g_svin_enabled ? "ENABLED (from the next GR or boot)" : "DISABLED (from the next GR or boot)");
                 cli_autosaved(SET_FLAGS, "FLAGS: WU/SPL/SAW/LRN/SV/BL");
-                cli_putln("(ES to save; reboot to apply)");
             } else {
                 cli_putln("SV: use 0 (off) or 1 (on)");
             }
@@ -1973,6 +2362,83 @@ static void dispatch(char *line)
         return;
     }
 
+    /* ---- SVT [s|DEF] / SVA [m|DEF] - the survey-in's limits (build 72) ----
+     * What the next survey-in runs to: at least SVT seconds, and on until its
+     * 3D accuracy is down to SVA metres - a u-blox receiver ends a survey when
+     * both are met. DEF = the build's own, GPSDO_SVIN_MIN_SECS and
+     * GPSDO_SVIN_ACC_LIMIT. A survey under way keeps the limits it was started
+     * with; the new ones go to the receiver with the next survey, at a GR or a
+     * reboot. Auto-saved with the receiver's settings (ES GNSS). */
+    if (cli_ieq(verb, "SVT") || cli_ieq(verb, "SVA")) {
+#ifdef GPSDO_GPS_TIMING
+        const bool t = cli_ieq(verb, "SVT");
+        if (arg == NULL) { gnss_survey_report(cli_putln); return; }
+        if (cli_ieq(arg, "DEF")) {
+            if (t) g_svin_min_s = 0u; else g_svin_acc_mm = 0u;
+        } else if (t) {
+            long v = 0; const char *rest = NULL;
+            if (!cli_whole(arg, &v, &rest) || *rest ||
+                v < (long)SVIN_MIN_S_LO || v > (long)SVIN_MIN_S_HI) {
+                cli_reject("SVT 10..86400 (seconds) | DEF");
+                return;
+            }
+            g_svin_min_s = (uint32_t)v;
+        } else {
+            uint32_t mm = 0;
+            if (!cli_metres_mm(arg, &mm) || mm < SVIN_ACC_MM_LO || mm > SVIN_ACC_MM_HI) {
+                cli_reject("SVA 0.01..100 (metres, to the millimetre) | DEF");
+                return;
+            }
+            g_svin_acc_mm = mm;
+        }
+        gnss_survey_report(cli_putln);
+        cli_putln("  (for the next survey-in: GR restarts the receiver and starts one)");
+        cli_autosaved(SET_GNSS, "GNSS");
+#else
+        cli_putln("SVT / SVA: firmware built without GPSDO_GPS_TIMING");
+#endif
+        return;
+    }
+
+    /* ---- GR [HOT|WARM|COLD] - restart the receiver (build 72) ----
+     * A controlled software reset (UBX-CFG-RST), and the receiver set up again
+     * by the GPS task: as at boot, then GE GC CD GNSS, then a new survey-in
+     * with SVT / SVA (gpsdo_gps.cpp, gps_restart_run()). The loop holds over
+     * from here until the receiver is back. */
+    if (cli_ieq(verb, "GR")) {
+        uint8_t st = GNSS_START_HOT;
+        if (arg != NULL) {
+            if      (cli_ieq(arg, "HOT"))  st = GNSS_START_HOT;
+            else if (cli_ieq(arg, "WARM")) st = GNSS_START_WARM;
+            else if (cli_ieq(arg, "COLD")) st = GNSS_START_COLD;
+            else { cli_reject("GR [HOT|WARM|COLD] - restart the receiver (HOT when not given)"); return; }
+        }
+        if (xEventGroupGetBits(xSysEvents) & EVT_TUNNEL_MODE) {
+            cli_putln("GR: not while the GPS tunnel (T) is open");
+            return;
+        }
+        if (g_calib_active) {
+            cli_putln("GR: not during a calibration (C, CT, LC) - it needs the pulses");
+            return;
+        }
+        if (!gnss_restart_request(st)) {
+            cli_putln("GR: a restart is under way already");
+            return;
+        }
+        cli_puts("GR: restarting the receiver, ");
+        cli_puts(st == GNSS_START_COLD ? "cold" : st == GNSS_START_WARM ? "warm" : "hot");
+        cli_putln(" start - the loop holds over until it is back");
+#ifdef GPSDO_GPS_TIMING
+        cli_putln(g_svin_enabled ? "    then: set up as at boot, GE GC CD GNSS sent again, a new survey-in"
+                                 : "    then: set up as at boot, GE GC CD GNSS sent again (SV 0: no survey-in)");
+#else
+        cli_putln("    then: set up as at boot, GE GC CD GNSS sent again");
+#endif
+        if (!g_ubx_ok)
+            cli_putln("    (it has taken no UBX command since boot: it is set up again, not reset)");
+        return;
+    }
+
     /* ---- PO <f> ---- Calibration offset in pascals, added to the BMP280's
      * raw reading before the /100 to hPa. Zero is legal — it means "show the
      * sensor's own pressure". Range matches the recall guard in
@@ -1980,12 +2446,12 @@ static void dispatch(char *line)
      * the next boot. */
     if (cli_ieq(verb, "PO")) {
         if (arg == NULL) {
-            cli_puts("Pressure offset [Pa]: "); cli_putfloat(g_pressure_offset, 2);
+            cli_puts("Pressure offset [Pa]: "); cli_putfloatln(g_pressure_offset, 2);
         } else {
             float v = (float)atof(arg);
             if (v >= -5000.0f && v <= 5000.0f) {
                 g_pressure_offset = v;
-                cli_puts("Pressure offset [Pa]: "); cli_putfloat(v, 2);
+                cli_puts("Pressure offset [Pa]: "); cli_putfloatln(v, 2);
                 cli_autosaved(SET_PO, "PO/AO");
             } else {
                 cli_putln("PO: -5000..5000 Pa");
@@ -2001,12 +2467,12 @@ static void dispatch(char *line)
      * displayed. Range matches the recall guard. */
     if (cli_ieq(verb, "AO")) {
         if (arg == NULL) {
-            cli_puts("Altitude offset [m]: "); cli_putfloat(g_altitude_offset, 2);
+            cli_puts("Altitude offset [m]: "); cli_putfloatln(g_altitude_offset, 2);
         } else {
             float v = (float)atof(arg);
             if (v >= -3000.0f && v <= 3000.0f) {
                 g_altitude_offset = v;
-                cli_puts("Altitude offset [m]: "); cli_putfloat(v, 2);
+                cli_puts("Altitude offset [m]: "); cli_putfloatln(v, 2);
                 cli_autosaved(SET_PO, "PO/AO");
             } else {
                 cli_putln("AO: -3000..3000 m");
@@ -2019,6 +2485,161 @@ static void dispatch(char *line)
      * ES without an argument saves EVERYTHING (backwards compatible). With
      * an object name it saves only that group: a deliberate ES TZ cannot
      * clobber a hand-tuned PID set the way the old full EEPROM write could. */
+    /* ---- build 72: the holdover model, GNSS integrity and settings ---- */
+    if (cli_ieq(verb, "HM")) {
+        if (arg == NULL) { hm_report(cli_putln); return; }
+        char a1[16] = "", a2[16] = "";
+        {
+            const char *p = arg; int k = 0;
+            while (*p && *p != ' ' && k < 15) a1[k++] = *p++;
+            a1[k] = '\0';
+            while (*p == ' ') p++;
+            k = 0;
+            while (*p && *p != ' ' && k < 15) a2[k++] = *p++;
+            a2[k] = '\0';
+        }
+        bool reset = false;
+        if (cli_ieq(a1, "0") || cli_ieq(a1, "1") || cli_ieq(a1, "2")) {
+            g_hm_mode = (uint8_t)(a1[0] - '0');
+        } else if (cli_ieq(a1, "X")) {
+            uint8_t s;
+            if      (cli_ieq(a2, "BMP"))  s = HM_X_BMP;
+            else if (cli_ieq(a2, "AHT"))  s = HM_X_AHT;
+            else if (cli_ieq(a2, "INA"))  s = HM_X_INA;
+            else if (cli_ieq(a2, "LM75")) s = HM_X_LM75;
+            else if (cli_ieq(a2, "OFF"))  s = HM_X_NONE;
+            else { cli_reject("HM X BMP|AHT|INA|LM75|OFF - the model's second input"); return; }
+            reset = (s != g_hm_xsrc); g_hm_xsrc = s;
+        } else if (cli_ieq(a1, "P") || cli_ieq(a1, "A")) {
+            if (!(cli_ieq(a2, "0") || cli_ieq(a2, "1"))) { cli_reject("HM P 0|1 (pressure), HM A 0|1 (ageing)"); return; }
+            bool *f = cli_ieq(a1, "P") ? &g_hm_use_p : &g_hm_use_age;
+            const bool v = (a2[0] == '1');
+            reset = (v != *f); *f = v;
+        } else if (cli_ieq(a1, "TAU") || cli_ieq(a1, "MEM")) {
+            const bool tau = cli_ieq(a1, "TAU");
+            const long v = atol(a2);
+            const long lo = tau ? 10 : 12, hi = tau ? 720 : 240;
+            if (v < lo || v > hi) { cli_reject(tau ? "HM TAU 10..720 (minutes, the inputs' lag)" : "HM MEM 12..240 (hours, the model's memory)"); return; }
+            uint16_t *f = tau ? &g_hm_tau_min : &g_hm_mem_h;
+            reset = ((uint16_t)v != *f); *f = (uint16_t)v;
+        } else if (cli_ieq(a1, "RESET")) {
+            hm_request_reset("HM RESET");
+            cli_putln("HM: learning from scratch");
+            return;
+        } else {
+            cli_reject("HM [0|1|2] | X BMP|AHT|INA|LM75|OFF | P 0|1 | A 0|1 | TAU min | MEM h | RESET");
+            return;
+        }
+        if (reset) hm_request_reset("its inputs changed");
+        hm_report(cli_putln);
+        cli_autosaved(SET_HM, "HM");
+        return;
+    }
+
+    if (cli_ieq(verb, "GI")) {
+        if (arg != NULL) {
+            uint8_t m = 0;
+            if (cli_ieq(arg, "0") || cli_ieq(arg, "OFF")) m = 0;
+            else if (cli_ieq(arg, "ALL")) m = GI_ALL;
+            else {
+                char w[12]; const char *p = arg;
+                while (*p) {
+                    int k = 0;
+                    while (*p == ' ' || *p == ',') p++;
+                    while (*p && *p != ' ' && *p != ',' && k < 11) w[k++] = *p++;
+                    w[k] = '\0';
+                    if (!k) break;
+                    if      (cli_ieq(w, "ANT"))   m |= GI_ANT;
+                    else if (cli_ieq(w, "JAM"))   m |= GI_JAM;
+                    else if (cli_ieq(w, "SPOOF")) m |= GI_SPOOF;
+                    else { cli_reject("GI 0 | ALL | any of ANT JAM SPOOF - faults that start a holdover"); return; }
+                }
+            }
+            g_gi_act = m;
+        }
+        cli_gnss_report();
+        if (arg != NULL) cli_autosaved(SET_GNSS, "GNSS");
+        return;
+    }
+
+    if (cli_ieq(verb, "GE") || cli_ieq(verb, "GC")) {
+        const bool ge = cli_ieq(verb, "GE");
+        if (arg == NULL) { cli_gnss_report(); return; }
+        if (cli_ieq(arg, "OFF")) {
+            if (ge) g_gnss_elev_set = false; else g_gnss_mincno = 0;
+            cli_putln(ge ? "GE: back to the receiver's own elevation mask"
+                         : "GC: back to the receiver's own C/N0 floor");
+        } else {
+            long v = 0; const char *rest = NULL;
+            if (!cli_whole(arg, &v, &rest) || *rest ||
+                (ge ? (v < 0 || v > 60) : (v < 1 || v > 50))) {
+                cli_reject(ge ? "GE 0..60 (degrees) | OFF" : "GC 1..50 (dBHz) | OFF");
+                return;
+            }
+            if (ge) { g_gnss_elev = (int8_t)v; g_gnss_elev_set = true; }
+            else    g_gnss_mincno = (uint8_t)v;
+            cli_putln(ge ? "GE: sending the elevation mask to the receiver"
+                         : "GC: sending the C/N0 floor to the receiver");
+        }
+        cli_ubx_note();
+        gnss_request_apply(GNSS_APPLY_MASKS);
+        cli_autosaved(SET_GNSS, "GNSS");
+        return;
+    }
+
+    if (cli_ieq(verb, "CD")) {
+        if (arg == NULL) { cli_gnss_report(); return; }
+        if (cli_ieq(arg, "OFF")) {
+            g_tp_set = false;
+            cli_putln("CD: back to the receiver's own delays");
+        } else {
+            long cab = 0, usr = 0; const char *rest = NULL;
+            bool ok = cli_whole(arg, &cab, &rest);
+            if (ok && *rest) ok = cli_whole(rest, &usr, &rest) && !*rest;
+            if (!ok || cab < -20000 || cab > 20000 || usr < -1000000 || usr > 1000000) {
+                cli_reject("CD <cable ns> [user ns] | OFF  (cable -20000..20000, user +-1000000)");
+                return;
+            }
+            g_tp_cable_ns = (int16_t)cab; g_tp_user_ns = (int32_t)usr; g_tp_set = true;
+            cli_putln("CD: sending the delays to the receiver - the PPS moves by the change,");
+            cli_putln("    and the loop follows it: set it once, not in the middle of a run");
+        }
+        cli_ubx_note();
+        gnss_request_apply(GNSS_APPLY_DELAYS);
+        cli_autosaved(SET_GNSS, "GNSS");
+        return;
+    }
+
+    if (cli_ieq(verb, "GNSS")) {
+        if (arg == NULL) { cli_gnss_report(); return; }
+        uint8_t m = 0;
+        if (!cli_ieq(arg, "OFF")) {
+            char w[8]; const char *p = arg;
+            while (*p) {
+                int k = 0;
+                while (*p == ' ' || *p == ',' || *p == '+') p++;
+                while (*p && *p != ' ' && *p != ',' && *p != '+' && k < 7) w[k++] = *p++;
+                w[k] = '\0';
+                if (!k) break;
+                if      (cli_ieq(w, "GPS"))  m |= UBXM_SYS_GPS;
+                else if (cli_ieq(w, "GAL"))  m |= UBXM_SYS_GAL;
+                else if (cli_ieq(w, "GLO"))  m |= UBXM_SYS_GLO;
+                else if (cli_ieq(w, "BDS"))  m |= UBXM_SYS_BDS;
+                else if (cli_ieq(w, "QZSS")) m |= UBXM_SYS_QZSS;
+                else if (cli_ieq(w, "SBAS")) m |= UBXM_SYS_SBAS;
+                else { cli_reject("GNSS GPS,GAL,GLO,BDS,QZSS,SBAS (any of them; GPS is always kept) | OFF"); return; }
+            }
+            m |= UBXM_SYS_GPS;
+        }
+        g_gnss_sys = m;
+        cli_putln(m ? "GNSS: sending the systems to the receiver (an M8T runs at most three at once)"
+                    : "GNSS: back to the receiver's own systems");
+        cli_ubx_note();
+        gnss_request_apply(GNSS_APPLY_SYS);
+        cli_autosaved(SET_GNSS, "GNSS");
+        return;
+    }
+
     if (cli_ieq(verb, "ES")) {
         if (arg == NULL) {
             cli_putln("Saving settings (full)...");
@@ -2057,26 +2678,104 @@ static void dispatch(char *line)
             cli_putln("Saving flags...");
             settings_save_partial(SET_FLAGS);
             cli_putln("Done.");
-        } else if (cli_ieq(arg, "ALGO12")) {
-            cli_putln("Saving algo-12 params...");
-            settings_save_partial(SET_ALGO12);
-            cli_putln("Done.");
-        } else if (cli_ieq(arg, "ALGO")) {
-            cli_putln("Saving algo+PWM...");
-            settings_save_partial(SET_ALGO);
+        } else if (cli_ieq(arg, "ALGO") || cli_ieq(arg, "ALGO12")) {
+            /* ONE NAME FOR EVERY ALGORITHM (build 72). Algorithm 12's block
+             * used to need its own `ES ALGO12` while everything else about
+             * the algorithms went under `ES ALGO`; now `ES ALGO` saves both.
+             * ALGO12 is still taken, for the fingers and the scripts that
+             * have it, and does the same. */
+            cli_putln("Saving algo+PWM and the algo-12 block...");
+            settings_save_partial(SET_ALGO_ALL);
             cli_putln("Done.");
         } else if (cli_ieq(arg, "PO")) {
             cli_putln("Saving pressure/alt offset...");
             settings_save_partial(SET_PO);
             cli_putln("Done.");
+        } else if (cli_ieq(arg, "HM")) {
+            cli_putln("Saving holdover model settings...");
+            settings_save_partial(SET_HM);
+            cli_putln("Done.");
+        } else if (cli_ieq(arg, "GNSS")) {
+            cli_putln("Saving GNSS settings (GI GE GC CD GNSS)...");
+            settings_save_partial(SET_GNSS);
+            cli_putln("Done.");
         } else {
-            cli_putln("ES usage: ES | ES TZ|PID|LTIC|FLAGS|ALGO12|ALGO|PO");
+            cli_putln("ES usage: ES | ES TZ|PID|LTIC|FLAGS|ALGO|PO|HM|GNSS");
         }
+        return;
+    }
+    if (cli_ieq(verb, "EB")) {
+        s_sb_open = false; s_sb_have = 0;
+        const uint16_t n = settings_export(s_sb_buf, sizeof(s_sb_buf));
+        if (n == 0u) {
+            cli_putln("EB: no settings record in the ring - save one first (ES)");
+            return;
+        }
+        char l[8 + 2 * SB_LINE_BYTES + 24];
+        snprintf(l, sizeof(l), "EB: settings record, %u bytes, layout %u, crc32 %08lX",
+                 (unsigned)n, (unsigned)s_sb_buf[0], (unsigned long)sb_crc32(s_sb_buf, n));
+        cli_putln(l);
+        for (uint16_t off = 0; off < n; off = (uint16_t)(off + SB_LINE_BYTES)) {
+            sb_fmt_line(s_sb_buf, n, off, l);
+            cli_putln(l);
+        }
+        cli_putln("EB: end");
+        return;
+    }
+    const bool el_end = cli_ieq(verb, "EL") && arg != NULL &&
+                        (arg[0] == 'E' || arg[0] == 'e') && (arg[1] == 'N' || arg[1] == 'n') &&
+                        (arg[2] == 'D' || arg[2] == 'd') && (arg[3] == ' ' || arg[3] == '\0');
+    if (cli_ieq(verb, "EL") && !el_end) {
+        const char *hex = NULL; uint32_t off = 0; uint16_t got = 0;
+        if (arg == NULL || !sb_hex_u32(arg, &hex, &off)) {
+            cli_putln("EL <offset> <hex> ... EL END <length> <crc32>: restores a record printed by EB");
+            return;
+        }
+        if (off == 0u) { s_sb_open = true; s_sb_have = 0; }     /* a new record */
+        if (!s_sb_open || off != s_sb_have) {
+            s_sb_open = false;
+            cli_putln("EL: error - lines out of order; start again from offset 0000");
+            return;
+        }
+        if (!sb_hex_bytes(hex, s_sb_buf + s_sb_have,
+                          (uint16_t)(sizeof(s_sb_buf) - s_sb_have), &got)) {
+            s_sb_open = false;
+            cli_putln("EL: error - not hex, or longer than a settings record");
+            return;
+        }
+        s_sb_have = (uint16_t)(s_sb_have + got);
+        char l[24];
+        snprintf(l, sizeof(l), "EL: %04X ok", (unsigned)s_sb_have);
+        cli_putln(l);
+        return;
+    }
+    if (el_end) {
+        const char *rest = arg + 3; while (*rest == ' ') rest++;
+        uint32_t len = 0, crc = 0;
+        const bool open = s_sb_open;
+        s_sb_open = false;
+        if (!open || !sb_hex_u32(rest, &rest, &len) || !sb_hex_u32(rest, NULL, &crc)) {
+            cli_putln("EL: error - EL END <length> <crc32> after the data lines");
+            return;
+        }
+        if (len != s_sb_have || crc != sb_crc32(s_sb_buf, s_sb_have)) {
+            cli_putln("EL: error - length or crc32 does not match; nothing written");
+            return;
+        }
+        if (!settings_import(s_sb_buf, s_sb_have)) {
+            cli_putln("EL: error - not a record of this layout, or the flash write failed; nothing changed");
+            return;
+        }
+        char l[72];
+        snprintf(l, sizeof(l), "EL: restored %u bytes - recalling them; RB for a clean start",
+                 (unsigned)s_sb_have);
+        cli_putln(l);
+        cli_recall_apply();
         return;
     }
     if (cli_ieq(verb, "ER")) {
         cli_putln("Recalling settings...");
-        persist_recall();
+        cli_recall_apply();
         return;
     }
     if (cli_ieq(verb, "EE")) {
@@ -2175,18 +2874,18 @@ static void dispatch(char *line)
                                   " a different quantity.");
                     }
                 }
-                cli_manual_save("ES ALGO12");
+                cli_manual_save("ES ALGO");
             } else cli_reject("MG: 0..10000 LSB/ns (0 = auto from CT)");
         }
         return;
     }
     if (cli_ieq(verb, "MR")) {                 /* forced-correction level */
-        if (arg == NULL) { cli_puts("m_run_level="); cli_putint(g_mlacc_run_level); }
+        if (arg == NULL) { cli_puts("m_run_level="); cli_putintln(g_mlacc_run_level); }
         else { long v = atol(arg);
             if (v >= 0 && v < MLACC_LEVELS) {
                 g_mlacc_run_level = (uint8_t)v;
-                cli_puts("m_run_level="); cli_putint((int)v);
-                cli_manual_save("ES ALGO12");
+                cli_puts("m_run_level="); cli_putintln((int)v);
+                cli_manual_save("ES ALGO");
             } else cli_reject("MR: 0..10 (level at which a correction is forced)"); }
         return;
     }
@@ -2199,7 +2898,7 @@ static void dispatch(char *line)
         cli_puts("m_mode="); cli_putint(g_mlacc_mode);
         cli_putln(g_mlacc_mode == MLACC_MODE_CALM ? " (calm: ramped)"
                                                   : " (original correction path)");
-        if (arg != NULL) cli_manual_save("ES ALGO12");
+        if (arg != NULL) cli_manual_save("ES ALGO");
         return;
     }
     /* ---- Algorithm 13: Kalman ------------------------------------------ */
@@ -2479,7 +3178,7 @@ static void dispatch(char *line)
                 g_mlacc_thr_src = (uint8_t)v;
                 snprintf(t, sizeof(t), "m_thr_src=%ld (%s)", v, NAMES[v]);
                 cli_putln(t);
-                cli_manual_save("ES ALGO12");
+                cli_manual_save("ES ALGO");
             } else cli_reject("MF: 0=default (formula)  1=stored  2=sigma formula  3=measured");
         }
         return;
@@ -2511,7 +3210,7 @@ static void dispatch(char *line)
                          ((g_mlacc_thr_tgt_s > 0u) ? g_mlacc_thr_tgt_s
                                                    : MLACC_THR_TGT_DEFAULT));
                 cli_putln(t);
-                cli_manual_save("ES ALGO12");
+                cli_manual_save("ES ALGO");
             } else cli_reject("MFT: 0 (default 3600) or 2048..65535 s");
         }
         return;
@@ -2544,12 +3243,14 @@ static void dispatch(char *line)
              * samples of (2*phase + 1). Units stay the storage format (settings
              * block unchanged), ns is the CLI face. */
             long v = atol(p2);
-            long u = v << (n + 2);
-            if (v >= 1 && u <= 500000) {
+            /* v bounded before the shift: a number near 2^30 shifted out of
+             * the long and came back as a small, accepted u. */
+            long u = (v >= 1 && v <= 500000) ? (v << (n + 2)) : 0;
+            if (u >= 1 && u <= 500000) {
                 g_mlacc_lim[n] = (int32_t)u;
                 snprintf(t, sizeof(t), "lim[%ld]=%ldns (%ld units)", n, v, u);
                 cli_putln(t);
-                cli_manual_save("ES ALGO12");
+                cli_manual_save("ES ALGO");
             } else {
                 snprintf(t, sizeof(t), "MLP: 1..%ld ns at level %ld",
                          (long)(500000L >> (n + 2)), n);
@@ -2713,7 +3414,7 @@ static void dispatch(char *line)
             cli_puts("  mode=");
             cli_puts(g_qerr_mode_next ? "next pulse" : "this pulse");
             cli_puts(" (flags=0x");
-            cli_putint((int)g_qerr_flags);
+            { char hx[12]; snprintf(hx, sizeof hx, "%X", (unsigned)g_qerr_flags); cli_puts(hx); }   /* hex, as labelled */
             cli_puts(")  paired=");
             cli_putint((int)g_qerr_paired);
             cli_puts("/");

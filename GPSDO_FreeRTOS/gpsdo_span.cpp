@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_span.cpp  —  two EFC spans, two calibrations, one jumper on PB14
  *
- * Part of GPSDO v1.08.65rt
+ * Part of GPSDO v1.09.72rt
  *
  * See gpsdo_span.h for what this is for. This file is the state machine; the
  * arithmetic that matters is span_map(), and the reasoning for it is there.
@@ -17,6 +17,7 @@
 #include "gpsdo_dac_ext.h"          /* PIN_DAC_*, for the collision check    */
 #include "gpsdo_health.h"
 #include "gpsdo_settings_store.h"
+#include "gpsdo_holdmodel.h"
 #include "gpsdo_live_store.h"
 #include <math.h>
 #include <stdio.h>
@@ -598,6 +599,9 @@ static void do_switch(uint8_t a, uint8_t b, bool at_boot)
     s_active  = b;
     s_st.last = (uint8_t)(b + 1u);
     span_ct_arm(false);
+    /* The holdover model learned codes in the other position's LSB, with
+     * the other position's null: start it again (build 72). */
+    hm_request_reset("span move");
 
     if (kb) {
         span_apply_k(b);

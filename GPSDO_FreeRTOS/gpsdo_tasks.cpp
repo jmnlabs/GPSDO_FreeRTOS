@@ -1,7 +1,7 @@
 /**
  * gpsdo_tasks.cpp — Sensor, Display and Uptime tasks
  *
- * Part of GPSDO v1.08.71rt
+ * Part of GPSDO v1.10.73rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -1061,6 +1061,24 @@ static bool lm75_read(float *out_c)
  * TFT boot splash (in vDisplayTask) can wait briefly for valid flags. */
 static volatile bool s_sensors_probed = false;
 
+/* Which sensors answered at boot (build 72), for the holdover model: it must
+ * not fit a term to an input that is not there, and an absent sensor leaves
+ * its value at 0, which is a perfectly good temperature. False for every
+ * sensor until the probe is done. The LM75 is the exception that is asked
+ * live: g_lm75_valid already says "answered at boot and lately". */
+bool sensors_present(uint8_t which)
+{
+    if (!s_sensors_probed) return false;
+    switch (which) {
+        case SENS_BMP:  return s_bmp_ok;
+        case SENS_AHT:  return s_aht_ok;
+        case SENS_INA:  return s_ina_ok;
+        case SENS_LM75: return g_lm75_valid;
+        default:        break;
+    }
+    return false;
+}
+
 extern float g_pressure_offset;
 extern float g_altitude_offset;
 
@@ -1384,12 +1402,26 @@ void vUptimeTask(void *pvParameters)
   #define REPORT_SERIAL Serial
 #endif
 
-#define SBUF_SIZE 640
+/* 800, not 640 (build 72): the human report with everything on - TL 1,
+ * algorithm 13 in a holdover, every sensor, the LM75 - comes to about 640
+ * characters, and sa() below stops short of the end, so a report that long
+ * lost its tail. */
+#define SBUF_SIZE 800
+
+/* What sa() leaves free at the end. The reports also write single characters
+ * straight into the buffer - separators, the two-digit fields of s2(), the
+ * line ends - and those are not bounded one by one. With the old margin of
+ * two, a human report that had filled the buffer still wrote its three line
+ * ends: four bytes past the end. The margin is now more than ALL the single
+ * characters either report writes (37 in the tab report, 24 in the human
+ * one), so no report can pass the end wherever it fills up; report_test
+ * counts them in this file and fails if one is added past the margin. */
+#define SBUF_TAIL 48
 
 /* Append a C-string */
 static int sa(char *buf, int pos, const char *s)
 {
-    while (*s && pos < SBUF_SIZE - 2) buf[pos++] = *s++;
+    while (*s && pos < SBUF_SIZE - SBUF_TAIL) buf[pos++] = *s++;
     return pos;
 }
 
@@ -1586,7 +1618,10 @@ static void print_tab_report(const GpsData_t *g, const FreqSnap_t *f,
     p = si  (buf, p, c->pwm_output);                buf[p++] = '\t';
     p = sd  (buf, p, (c->avg_vctl_adc/4096.0)*3.3*g_adc_vdiv, 3);  buf[p++] = '\t';
     p = sd  (buf, p, (c->avg_vcc_adc /4096.0)*3.3*2.0, 2);    buf[p++] = '\t';
-    p = sd  (buf, p, (1.21*4096.0)/(double)c->avg_vdd_adc, 3); buf[p++] = '\t';
+    /* 0.000 with no reading (a build without GPSDO_VDD, the first pass after
+     * boot): 1.21*4096/0 is infinite, and printed as a number it is garbage
+     * in the column. The panels have had this test all along. */
+    p = sd  (buf, p, (c->avg_vdd_adc > 0) ? (1.21*4096.0)/(double)c->avg_vdd_adc : 0.0, 3); buf[p++] = '\t';
     p = sd  (buf, p, g_bmp_temp, 1);                buf[p++] = '\t';
     p = sd  (buf, p, g_bmp_pres, 1);                buf[p++] = '\t';
     p = sd  (buf, p, g_aht_temp, 1);                buf[p++] = '\t';
@@ -1655,7 +1690,9 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
     p=sa(buf,p,"PWM:"); p=si(buf,p,c->pwm_output);
     p=sa(buf,p,"  Vctl:"); p=sd(buf,p,((double)c->avg_vctl_adc/4096.0)*3.3*g_adc_vdiv,3);
     p=sa(buf,p,"V");
-    if (c->holdover_mode) p=sa(buf,p," [HOLDOVER]");
+    /* Test mode (TEST, build 72) before all: the loop is off, whatever else. */
+    if (g_test_mode) p=sa(buf,p," TEST");
+    else if (c->holdover_mode) p=sa(buf,p," [HOLDOVER]");
     /* The loop going from one end of the DAC to the other with no lock
      * between (build 65, health_watch_loop): in the trend word's place, one
      * token, so a parser that takes the last word of the line - the tuner -
@@ -1992,9 +2029,9 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
  *                  red    = no signal
  *  y= 70..151 ── info grid, font 2, two columns (left x=8, right x=168):
  *                  UTC:12:32:45 Thu  │  Sat: 9 HDOP:0.90
- *                  11/06/2026        │  Lat: 52.123456
- *                  Up 000d 02:15:33  │  Lon: 23.123456
- *                  Algo:5  hit       │  Alt: 175m
+ *                  11/06/2026        │  Lat: 51.477811
+ *                  Up 000d 02:15:33  │  Lon: -0.001475
+ *                  Algo:5  hit       │  Alt: 47m
  *                  PWM:44653 V:1.97  │  IN:12.05V 250mA
  *                (480 panel only: the Alt cell is split and its right half
  *                 carries qErr, so the fix data sits together; Vcc — the 5 V
@@ -2050,6 +2087,7 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
   #define TFT_COL_LOCK    0x07E0u        /* green                        */
   #define TFT_COL_FREQ    TFT_WHITE      /* white — frequency (green on lock) */
   #define TFT_COL_HOLD    0xFC60u        /* orange              */
+  #define TFT_COL_TEST    0xF81Fu        /* magenta: TEST mode  */
   #define TFT_COL_ALERT   0xF800u        /* red                 */
   /* Yellow. Reserved: the SURVEY notice lives on the status bar instead,
    * where the text is black on a colour-coded band and needs no accent of
@@ -2778,6 +2816,10 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
    * after discipline is lost, e.g. when LTIC drops to ACQ). */
   static bool tft_loop_locked(const FreqSnap_t *f, const CtrlData_t *c)
   {
+      /* Test mode (TEST, build 72): no loop runs, so nothing is locked,
+       * whatever the averages or the filter's last verdict still say - the
+       * digits never turn green under the TEST bar. */
+      if (g_test_mode) return false;
       bool locked = false;
       if (c->active_algo == 10 || c->active_algo == 11 ||
           c->active_algo == 12) {
@@ -2811,6 +2853,9 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
            * LC-measured band, and a covariance small enough for that
            * estimate to mean anything. */
           locked = kf_locked();
+          /* " ___" is TEST OFF's word, as at boot (build 72): no step since,
+           * so the filter's verdict is still the one from before the test. */
+          if (strcmp(c->trendstr, " ___") == 0) locked = false;
 #endif
       } else {
           /* algos 0-9: no live lock flag exists ("hit" is rare), so the
@@ -3854,6 +3899,7 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
           }
 
           /* States, in the order they outrank each other:
+           *   7 test mode        TEST: the loop off, the DAC by hand (build 72)
            *   3 auto holdover    the fix was lost; nothing else matters
            *   2 manual holdover  the operator froze it; likewise
            *   0 no fix           there is nothing to discipline against
@@ -3862,7 +3908,8 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
            *   6 acquiring        fix good, loop not converged
            *   1 disciplined      fix good, loop converged                     */
           uint8_t st;
-          if      (c->holdover_mode && c->holdover_auto) st = 3;
+          if      (g_test_mode)                          st = 7;
+          else if (c->holdover_mode && c->holdover_auto) st = 3;
           else if (c->holdover_mode)                     st = 2;
           else if (!g->pos_valid)                        st = 0;
           else if (g_warmup_active)                      st = 4;
@@ -3891,6 +3938,7 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
               prev_key = key;
               uint16_t bg; const char *base;
               switch (st) {
+                  case 7:  bg = TFT_COL_TEST;  base = "TEST MODE  LOOP OFF";   break;
                   case 1:  bg = TFT_COL_LOCK;  base = "DISCIPLINED  FIX OK";   break;
                   case 2:  bg = TFT_COL_HOLD;  base = "HOLDOVER (manual)";     break;
                   case 3:  bg = TFT_COL_ALERT; base = "HOLDOVER (fix lost)";   break;
@@ -3943,10 +3991,49 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
 #endif /* GPSDO_TFT */
 
 
+#if defined(GPSDO_TM1637) || defined(GPSDO_TM1637_6) || defined(GPSDO_HT16K33)
+/* ======================================================================
+ * The LED clocks while a procedure runs (build 73): its name in the first
+ * three digits and a spinner on the fourth - the lowercase-'o' chase
+ * G->C->D->E that "CAL" has always had:
+ *
+ *   OuP  the OCXO warm-up          Sur  survey-in
+ *   CAL  C (PWM/frequency)         Ctu  CT (K and the PID)
+ *   LC   LC (the phase detector)
+ *
+ * Up to build 72 the warm-up and the survey-in ran a wave across every digit
+ * and every calibration said CAL, so the clock could not tell them apart.
+ * Segment bits a..g are bits 0..6 on both clocks - the TM1637 library's
+ * SEG_A..SEG_G and the HT16K33 backpack's own order - so one frame serves
+ * both. The order is the one the clocks always had: the warm-up, then the
+ * survey-in, then a calibration. Returns false when none is running; a
+ * 6-digit TM1637 leaves its last two digits blank.
+ * ====================================================================== */
+static bool led_busy_frame(uint8_t d[4])
+{
+    static const uint8_t spin[4]  = { 0x40, 0x04, 0x08, 0x10 };  /* g, c, d, e */
+    static const uint8_t w_oup[3] = { 0x3F, 0x1C, 0x73 };        /* O u P */
+    static const uint8_t w_sur[3] = { 0x6D, 0x1C, 0x50 };        /* S u r */
+    static const uint8_t w_cal[3] = { 0x39, 0x77, 0x38 };        /* C A L */
+    static const uint8_t w_ctu[3] = { 0x39, 0x78, 0x1C };        /* C t u */
+    static const uint8_t w_lc[3]  = { 0x38, 0x39, 0x00 };        /* L C   */
+    const uint8_t *w;
+    if      (g_warmup_active) w = w_oup;
+    else if (g_svin_active)   w = w_sur;
+    else if (g_calib_active)  w = (g_calib_kind == CALIB_CT) ? w_ctu
+                                : (g_calib_kind == CALIB_LC) ? w_lc : w_cal;
+    else return false;
+    d[0] = w[0]; d[1] = w[1]; d[2] = w[2];
+    d[3] = spin[(millis() / 200u) % 4u];   /* the task wakes every 150 ms meanwhile */
+    return true;
+}
+#endif
+
+
 /* ======================================================================
  * TM1637
  *
- * GPSDO_TM1637_6 — 6-digit: HH:MM:SS, colon blinks on even seconds
+ * GPSDO_TM1637_6 — 6-digit: HH.MM.SS, the points blink on even seconds
  * GPSDO_TM1637   — 4-digit: HH:MM,    colon blinks on even seconds
  * ====================================================================== */
 #if defined(GPSDO_TM1637) || defined(GPSDO_TM1637_6)
@@ -4006,13 +4093,8 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
       SEG_C | SEG_D | SEG_E | SEG_G,   /* o */
       SEG_C | SEG_D | SEG_E | SEG_G    /* o */
   };
-  /* "CAL " — shown during C/CT calibration */
-  static const uint8_t seg_cal[] = {
-      SEG_A | SEG_D | SEG_E | SEG_F,                 /* C */
-      SEG_A | SEG_B | SEG_C | SEG_E | SEG_F | SEG_G, /* A */
-      SEG_D | SEG_E | SEG_F,                         /* L */
-      0, 0, 0                                        /* blank */
-  };
+  /* What runs - OuP, Sur, CAL, Ctu, LC - comes from led_busy_frame()
+   * above, shared with the HT16K33 (build 73). */
 #endif
 
 /* ======================================================================
@@ -4762,11 +4844,12 @@ void vDisplayTask(void *pvParameters)
 
             /* ---- Holdover blink: row 7, col 15 ----
              * 'H' blinks at HOLDOVER_BLINK_MS — manual holdover (user MH)
-             * 'A' blinks at HOLDOVER_BLINK_MS — auto-holdover (fix lost) */
+             * 'A' blinks at HOLDOVER_BLINK_MS — auto-holdover (fix lost)
+             * 'T' blinks at HOLDOVER_BLINK_MS — test mode (TEST, build 72) */
             {
                 uint32_t now_ms = millis();
-                if (snap_c.holdover_mode) {
-                    char blink_ch = snap_c.holdover_auto ? 'A' : 'H';
+                if (g_test_mode || snap_c.holdover_mode) {
+                    char blink_ch = g_test_mode ? 'T' : snap_c.holdover_auto ? 'A' : 'H';
                     if ((now_ms - holdover_blink_last) >= HOLDOVER_BLINK_MS) {
                         holdover_blink_last  = now_ms;
                         holdover_blink_state = !holdover_blink_state;
@@ -4935,14 +5018,15 @@ void vDisplayTask(void *pvParameters)
 
                 /* Build indicator string (exactly 3 chars + NUL) */
                 char ind[4];
-                if (snap_c.holdover_mode) {
+                if (g_test_mode || snap_c.holdover_mode) {
                     /* Update blink timer — independent of display refresh rate */
                     uint32_t now_ms = millis();
                     if ((now_ms - lcd_hold_last) >= HOLDOVER_BLINK_MS) {
                         lcd_hold_last  = now_ms;
                         lcd_hold_blink = !lcd_hold_blink;
                     }
-                    const char *htag = snap_c.holdover_auto ? "[A]" : "[H]";
+                    /* TST: test mode (TEST, build 72) */
+                    const char *htag = g_test_mode ? "TST" : snap_c.holdover_auto ? "[A]" : "[H]";
                     strcpy(ind, lcd_hold_blink ? htag : "   ");
                 } else {
                     lcd_hold_blink = false;   /* reset when leaving holdover */
@@ -4995,37 +5079,28 @@ void vDisplayTask(void *pvParameters)
                 tm_set(mid_dashes, TM1637_MAX_DIGITS);
             }
         }
-        /* No GPS position fix → 'oooo'; fix → time; calibration → CAL.
+        /* No GPS position fix → 'oooo'; fix → time; a procedure → its name
+         * and a spinner (led_busy_frame(), build 73).
          * pos_valid (not valid) is the true "GPS locked" indicator:
          * valid turns true on the first NMEA time sentence, before any
          * position lock, so it would show a stale 00:00:00. */
-        if (g_warmup_active) {
-            /* warmup: lowercase-'o' spinner on EVERY digit, phase-shifted per
-             * digit so the chase travels across the display like a wave */
-            static const uint8_t spin_o[4] = { SEG_G, SEG_C, SEG_D, SEG_E };
+        uint8_t busy[4];
+        if (g_test_mode) {
+            /* test mode (TEST, build 72): "tESt" - the loop is off */
+            uint8_t tt[TM1637_MAX_DIGITS];
+            memset(tt, 0, sizeof(tt));
+            tt[0] = SEG_D | SEG_E | SEG_F | SEG_G;              /* t */
+            tt[1] = SEG_A | SEG_D | SEG_E | SEG_F | SEG_G;      /* E */
+            tt[2] = SEG_A | SEG_C | SEG_D | SEG_F | SEG_G;      /* S */
+            tt[3] = SEG_D | SEG_E | SEG_F | SEG_G;              /* t */
+            tm_set(tt, TM1637_MAX_DIGITS);
+        } else if (led_busy_frame(busy)) {
+            /* OuP / Sur / CAL / Ctu / LC and the spinner on digit 4; the
+             * 6-digit module's last two digits stay blank */
             uint8_t w[TM1637_MAX_DIGITS];
-            uint8_t f = (uint8_t)((millis() / 200u) % 4u);
-            for (uint8_t i = 0; i < TM1637_MAX_DIGITS; i++)
-                w[i] = spin_o[(f + i) % 4u];
+            memset(w, 0, sizeof(w));
+            memcpy(w, busy, sizeof(busy));
             tm_set(w, TM1637_MAX_DIGITS);
-        } else if (g_svin_active) {
-            /* survey-in: UPPER-'o' spinner (A→B→G→F chase around the top
-             * loop of the digit), phase-shifted per digit — distinct from
-             * the warmup's lower-'o' wave */
-            static const uint8_t spin_top[4] = { SEG_A, SEG_B, SEG_G, SEG_F };
-            uint8_t w2[TM1637_MAX_DIGITS];
-            uint8_t f2 = (uint8_t)((millis() / 200u) % 4u);
-            for (uint8_t i = 0; i < TM1637_MAX_DIGITS; i++)
-                w2[i] = spin_top[(f2 + i) % 4u];
-            tm_set(w2, TM1637_MAX_DIGITS);
-        } else if (g_calib_active) {
-            /* "CAL" + a spinner on digit 4: segments G→C→D→E chase in a loop,
-             * tracing the outline of a lowercase 'o' — visual "working" cue */
-            static const uint8_t spin_o[4] = { SEG_G, SEG_C, SEG_D, SEG_E };
-            uint8_t seg_cal_anim[TM1637_MAX_DIGITS];
-            memcpy(seg_cal_anim, seg_cal, sizeof(seg_cal_anim));
-            seg_cal_anim[3] = spin_o[(millis() / 200u) % 4u];
-            tm_set(seg_cal_anim, TM1637_MAX_DIGITS);
         } else if (!snap_g.pos_valid) {
             tm_set(low_oooo_s, TM1637_MAX_DIGITS);
         } else {
@@ -5039,25 +5114,29 @@ void vDisplayTask(void *pvParameters)
                 h = (int)(tmin / 60); mi = (int)(tmin % 60);
             }
 #ifdef GPSDO_TM1637_6
-            /* 6-digit: HHMMSS, colons blink on even seconds.
+            /* 6-digit: HH.MM.SS, the points blink on even seconds.
              *
-             * Dots mask 0b00100100 (= 0x24):
-             *   showDots() shifts left from MSB: bit5 → visual pos 2,
-             *   bit2 → visual pos 5.
-             *   With digitMap order (2,1,0,5,4,3): visual 2 → reg 0, visual 5 →
-             *   reg 3. Physical registers 0 and 3 carry the colon DP segments
-             *   on the diymore-style 6-digit TM1637 module.
-             *   Source: library header comment "HH:MM:SS → dots = 0b00100100".
-             *
-             * 0b01010000 looks equally plausible (visual pos 1,3 → regs 1,5),
-             * but those registers carry no colon hardware, so the colons never
-             * light.
+             * Dots mask 0b01010000: showDots() reads the mask from its MSB,
+             * one bit per visual digit, so bits 6 and 4 light the decimal
+             * points of visual digits 1 and 3 (registers 1 and 5 through the
+             * digitMap 2,1,0,5,4,3) - the points after the hours and after the
+             * minutes. That is the right mask for the author's module, which
+             * has a decimal point on every digit and no colon (checked on it,
+             * build 73). A module that wires a colon to the points of
+             * registers 0 and 3 would want 0b00100100 instead (visual digits
+             * 2 and 5), the library header's "HH:MM:SS"; up to build 72 this
+             * comment called that one right, while the code used this one.
              */
             long t = (long)h * 10000L + (long)mi * 100L + snap_g.secs;
             if ((snap_g.secs & 1) == 0)
                 s_tm.showNumberDecEx(t, 0b01010000, true);
             else
                 s_tm.showNumberDec(t, true);
+            /* The clock wrote the digits itself (build 72): without this a
+             * status frame that matches the cache - tESt in a second test,
+             * oooo at a second loss of the fix - was skipped and the clock
+             * stayed frozen, as the 4-digit branch already knew. */
+            tm_cache_invalidate();
 #else
             /* 4-digit: HHMM, colon blinks on even seconds */
             long t = (long)h * 100L + mi;
@@ -5073,8 +5152,9 @@ void vDisplayTask(void *pvParameters)
         /* ==============================================================
          * HT16K33 clock update — HH:MM, colon blinks each second
          *
-         * Same status logic as TM1637: "oooo" while searching for a fix,
-         * time once pos_valid.  Local time per g_show_local_time / TO.
+         * Same status logic as TM1637: "oooo" while searching for a fix, the
+         * name of a running procedure with a spinner, time once pos_valid.
+         * Local time per g_show_local_time / TO.
          * I2C bus shared → wrapped in xWireMutex.
          * ============================================================== */
 #ifdef GPSDO_HT16K33
@@ -5083,23 +5163,14 @@ void vDisplayTask(void *pvParameters)
             /* The frame first, the bus only when it is due (ht_due: changed,
              * or not refreshed for HT_REFRESH_MS) - build 67. */
             uint8_t fr[5];
-            if (g_warmup_active) {
-                /* warmup: 'o' spinner on every digit, phase-shifted (wave) */
-                static const uint8_t sp[4] = { 0x40, 0x04, 0x08, 0x10 };  /* g,c,d,e */
-                uint8_t f = (uint8_t)((millis() / 200u) % 4u);
-                ht_frame(fr, sp[f], sp[(f+1)%4], sp[(f+2)%4], sp[(f+3)%4], false);
-            } else if (g_svin_active) {
-                /* survey-in: upper-'o' spinner (a→b→g→f), wave across digits */
-                static const uint8_t st7[4] = { 0x01, 0x02, 0x40, 0x20 };  /* a,b,g,f */
-                uint8_t f2 = (uint8_t)((millis() / 200u) % 4u);
-                ht_frame(fr, st7[f2], st7[(f2+1)%4], st7[(f2+2)%4], st7[(f2+3)%4], false);
-            } else if (g_calib_active) {
-                /* "CAL" + lowercase-'o' spinner on digit 4 (G→C→D→E chase),
-                 * colon off. 7-seg: C=A,D,E,F ; A=A,B,C,E,F,G ; L=D,E,F */
-                const uint8_t SEG_C7 = 0x39, SEG_A7 = 0x77, SEG_L7 = 0x38;
-                static const uint8_t spin_o7[4] = { 0x40, 0x04, 0x08, 0x10 };  /* g,c,d,e */
-                uint8_t d = spin_o7[(millis() / 200u) % 4u];
-                ht_frame(fr, SEG_C7, SEG_A7, SEG_L7, d, false);
+            uint8_t hbusy[4];          /* not "busy": the TM1637's is in scope */
+            if (g_test_mode) {
+                /* test mode (TEST, build 72): "tESt" - t=d,e,f,g E=a,d,e,f,g S=a,c,d,f,g */
+                ht_frame(fr, 0x78, 0x79, 0x6D, 0x78, false);
+            } else if (led_busy_frame(hbusy)) {
+                /* OuP / Sur / CAL / Ctu / LC and the spinner on digit 4,
+                 * colon off (led_busy_frame(), build 73) */
+                ht_frame(fr, hbusy[0], hbusy[1], hbusy[2], hbusy[3], false);
             } else if (!snap_g.pos_valid) {
                 ht_frame(fr, HT_SEG_o, HT_SEG_o, HT_SEG_o, HT_SEG_o, false);
             } else {

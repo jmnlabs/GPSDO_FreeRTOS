@@ -1,7 +1,7 @@
 /*
  * gpsdo_dac_ext.h — external SPI DAC on the control-voltage output: AD5680.
  *
- * Part of GPSDO v1.08.59rt
+ * Part of GPSDO v1.10.73rt
  *
  * IMPLEMENTED for the AD5680 (18-bit, external reference), bit-banged GPIO.
  * See gpsdo_dac_ext.cpp for the word format, clocking and the critical section.
@@ -68,8 +68,8 @@
  * ---------------------------------
  * Considered against AD5683R (16-bit, internal reference and output
  * buffer) and AD5761R (16-bit, configurable span including 0-5 V). The
- * AD5680 with an external REF5045 gives 18 bits over 4.5 V — about 17 uV
- * per step, near 9e-12 fractional on a 5.3 Hz/V oscillator, against
+ * AD5680 with an external ADR4540 gives 18 bits over 4.096 V — 15.6 uV
+ * per step, near 8.3e-12 fractional on a 5.3 Hz/V oscillator, against
  * 2.7e-11 for the PWM path.
  */
 #ifndef GPSDO_DAC_EXT_H

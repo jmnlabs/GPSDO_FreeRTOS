@@ -2,7 +2,7 @@
  * gpsdo_build_id.h — one number, bumped on every change, whose only job is
  * to make the Arduino builder recompile the sketch.
  *
- * Part of GPSDO v1.08.71rt
+ * Part of GPSDO v1.10.73rt
  *
  * WHY THIS EXISTS
  * ---------------
@@ -42,5 +42,5 @@
 #ifndef GPSDO_BUILD_ID_H
 #define GPSDO_BUILD_ID_H
 
-#define BUILD_SERIAL 71
+#define BUILD_SERIAL 73
 #endif /* GPSDO_BUILD_ID_H */

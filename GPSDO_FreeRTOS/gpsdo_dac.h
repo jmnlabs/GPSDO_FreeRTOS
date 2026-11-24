@@ -1,7 +1,7 @@
 /*
  * gpsdo_dac.h — single point where the control voltage leaves the firmware.
  *
- * Part of GPSDO v1.08.67rt
+ * Part of GPSDO v1.10.73rt
  *
  * Every write to the control voltage goes through this layer rather than
  * calling analogWrite(PIN_VCTL_PWM, ...) directly. Scattering that call
@@ -73,9 +73,9 @@ extern volatile uint8_t g_dac_path;
  *
  * g_dac_vref (volts, default 3.3) is what full code means at the output the
  * firmware is steering — the PWM paths run from the 3.3 V rail, an external
- * DAC from its own reference (5.0 V for the AD5680 boards). The report's
- * "commanded" voltage is vref × code/65536; with the default it matches
- * the 3.3 V PWM model, so existing boards see no change.
+ * DAC from its own reference (4.096 V: an ADR4540 on the AD5680 boards). The
+ * report's "commanded" voltage is vref × code/65536; with the default it
+ * matches the 3.3 V PWM model, so existing boards see no change.
  *
  * g_adc_vdiv (ratio, default 1.0) is the divide ratio of whatever sits
  * between the measured node and the ADC pin (e.g. 2.0 for 10k+10k). Every

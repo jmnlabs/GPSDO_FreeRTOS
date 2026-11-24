@@ -2,22 +2,24 @@
 
 **English** | [Polski](FLASH_RING_BRINGUP_PL.md) | [Español](FLASH_RING_BRINGUP_ES.md)
 
+📄 PDF: [English](FLASH_RING_BRINGUP_EN.pdf) · [Polski](FLASH_RING_BRINGUP_PL.pdf) · [Español](FLASH_RING_BRINGUP_ES.pdf)
+
 📖 [Project home](../README.md) · [Manual](README_EN.md)
 
 The wear-levelled ring buffer stores both "live" data (learned drift/damping, LC
-calibration, last PWM) and the settings block in flash **sector 7**
-(0x08060000, 128 KB) — the last sector, chosen so firmware keeps the maximum
-contiguous space below it. Records are typed, so settings and live data share
-one ring without colliding. The ring is always on from v0.96; `FR` remains as a
-read-only status command and `EW` reports wear.
+calibration, last PWM) and the settings block in flash **sector 7** (0x08060000,
+128 KB) — the last sector, chosen so firmware keeps the maximum contiguous space
+below it. Records are typed, so settings and live data share one ring without
+colliding. The ring is always on from v0.96: there is no switch, `FR` only says
+so, and `EW` reports wear.
 
-The core logic is unit-tested (28 assertions on a PC). Bring the flash side
-up deliberately, with a backup, the first time.
+The core logic is unit-tested on a PC (`tools/flashring/run.sh`: the firmware's
+own ring core against a sector in RAM, wraps and failed writes included). Bring
+the flash side up deliberately, with a backup, the first time.
 
 ## 0. Backup first (recommended)
 
-With the J-Link (or ST-Link), dump the whole flash so you can restore if
-needed:
+With the J-Link (or ST-Link), dump the whole flash so you can restore if needed:
 
 ```
 JLinkExe -device STM32F411CE -if SWD -speed 4000
@@ -32,46 +34,43 @@ To restore later: `loadbin backup_full.bin 0x08000000`.
 Check the compile size line: `Sketch uses NNNNNN bytes ...`
 
 `NNNNNN` must stay **below 393216** (0x08060000 - 0x08000000) — that is where
-sector 7 and the ring begin. v0.95 measured 216976 B (212 KB); against the
-384 KB available that leaves ~176 KB of head-room. If a future build nears
-384 KB, move the ring or trim firmware **before** flashing.
+sector 7 and the ring begin. Build 73 of v1.10 measures 346 224 B (338 KB);
+against the 384 KB available that leaves ~46 KB of head-room. The banner's own
+figure is a few hundred bytes higher (the manual, 1.8): go by the larger. If a
+future build nears 384 KB, trim the firmware **before** flashing.
 
 Ignore the percentage the IDE prints. It reports against the full 512 KB, so a
-212 KB build shows as "41%" — but sector 7 is spoken for by the ring, and
-against the 384 KB firmware may actually use, the real figure is ~57%.
+338 KB build shows as "66%" — but sector 7 is spoken for by the ring, and
+against the 384 KB firmware may actually use, the real figure is ~88%.
 
-## 2. Enable the ring, watch `EW`
+## 2. Check the ring with `EW`
 
-The ring defaults to **on**. To be explicit, over serial:
-
-```
-FR 1
-ES
-```
-
-Then `EW`. Expect on a virgin sector:
+`FR` answers `flash_ring: always on (settings + live data in sector 7)`. Then
+`EW`. Expect on a virgin sector:
 
 ```
 Flash ring: erase cycles=1  slots used=0/255  (sector 7, 0x08060000)
 ```
 
 `erase cycles=1` is normal: the first `begin` finds no valid header, erases
-once, and lays down a fresh one. `slots used=0` because nothing has been
-auto-saved yet.
+once, and lays down a fresh one. `slots used=0` because nothing has been saved
+yet.
 
 ## 3. Force a save, confirm it persists
 
-Let LRN accumulate drift past the hysteresis threshold (> 8 LSB), or run a
-successful `LC` (which auto-saves immediately). Then `EW` should show
-`slots used=1`. Power-cycle the unit. On boot you should see:
+Run a successful `LC` (which saves at once) or an `ES`, or let the live store
+save on its own (the drift moved by more than 8 LSB, at most once in 20 min).
+Then `EW` shows one slot more. Power-cycle the unit. On boot you should see:
 
 ```
-Flash ring: live data recalled
+Flash ring: sector 7 ready
+Settings: recalled from flash ring
 Live store: LRN + LC applied from flash ring
 ```
 
-Run `EW` again — still `slots used=1`, and the learned/calibration values are
-restored. This proves the write survived a reboot — the whole point.
+The second line comes once an `ES` has saved the settings, the third once `LC`
+has saved its calibration. Run `EW` again — the same slot count, and the saved
+values are back. This proves the write survived a reboot — the whole point.
 
 ## 4. Garbage/erase safety (optional, thorough)
 
@@ -81,31 +80,35 @@ Erase only sector 7 with the J-Link and reboot:
 > erase 0x08060000 0x0807FFFF
 ```
 
-On boot the firmware must detect the blank sector, re-init the ring (erase
-cycles increments), and start from defaults — no hang, no garbage. Verifies
-the robustness path.
+On boot the firmware must detect the blank sector
+(`Flash ring: sector 7 blank/formatted (defaults)`), lay down a fresh ring and
+start from defaults — no hang, no garbage. `EW` counts `erase cycles=1` again:
+the count lived in the sector you erased. Verifies the robustness path.
 
-## 5. Disabling
+## 5. Back to defaults
 
-`FR 0` + `ES` stops all flash-ring activity: no reads, no writes, no erases.
-Learned/calibration values then live only in RAM and are lost on reboot.
-Re-enable any time with `FR 1` + `ES`.
+There is no switch to turn the ring off: the settings live in it too. `CR YES`
+wipes the settings and the learned data and restarts from compile-time defaults
+(the firmware's own erase, which keeps the erase count); erasing sector 7 as in
+step 4 does the same from outside.
 
 ## 6. Flashing new firmware later (important)
 
-- **Bootloader / DFU / Arduino IDE upload**: touches only firmware sectors
-  (0-5). Ring (6) and settings EEPROM (7) survive.
-- **J-Link/ST-Link "Erase Chip" / full-chip erase**: wipes everything,
-  including learned data and calibration. To keep them, erase only sectors
-  0-5:
-  ```
-  > erase 0x08000000 0x0803FFFF
-  > loadbin firmware.bin 0x08000000
-  ```
+- **Bootloader / DFU / Arduino IDE upload**: writes only the firmware sectors
+  (0-6). The ring in sector 7 survives, and with it the settings, the
+  calibration and the learned data.
+- **J-Link/ST-Link "Erase Chip" / full-chip erase**: wipes everything, including
+  learned data and calibration. To keep them, erase only sectors 0-6:
+
+```
+> erase 0x08000000 0x0805FFFF
+> loadbin firmware.bin 0x08000000
+```
+
 - If the ring is wiped, the firmware simply relearns/recalibrates from
   defaults — nothing breaks, you just lose the accumulated tuning.
 
 ## Rollback
 
-If anything misbehaves, `FR 0` + `ES` disables the ring immediately (no
-reflash needed). Restore `backup_full.bin` if flash contents were disturbed.
+If anything misbehaves, `CR YES` (or step 4) starts from defaults without a
+reflash. Restore `backup_full.bin` if flash contents were disturbed.

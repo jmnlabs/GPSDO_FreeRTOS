@@ -21,6 +21,1007 @@ port lineage. Build 56, the first to carry its number, spelled it
 
 ---
 
+## [v1.10] — released 2026-11-24 (build 73)
+
+Build 73, `GPSDO v1.10.73rt`, carries the work of build 72 as v1.10. Build 72
+ran on test boards as `GPSDO v1.09.72rt`; v1.09 was never released. Build 73
+itself changes the version, corrects one line of the `HM` report, says how to
+set an HC-06 to 57600, has the LED clocks name what runs and gives the manuals
+two cheat sheets: commands, messages and LEDs, and the BlackPill's pins. With
+v1.10 the firmware enters a feature freeze: from here a release fixes bugs,
+tunes defaults and keeps the documentation true.
+
+Build 72: algorithm 11 learns of a real excursion in lock sooner, and a single
+wild reading still passes without a trace. Found by Zsolt Zsiros. And the parts
+of a commercial timing unit this firmware did not have: a holdover steered by a
+model learned in lock (ageing, air pressure, temperature) once it has shown on
+the board that it beats a frozen DAC; the receiver's own integrity reports,
+which can start a holdover; and its masks and delays, settable from the command
+line on a LEA-6T, an M8T or a ZED-F9T, and its constellations on an M8T or a
+ZED-F9T. The survey-in's limits can be set at run time, the receiver restarted
+and set up again from the console, and the tuner has a GNSS tab, its tabs in
+rows and a dark theme on Windows 10. A receiver that loses its settings by
+itself is set up again, a survey-in goes only to a receiver that takes one, in
+its own generation's message, and the receiver is found at each standard rate by
+its own data.
+
+### Added (build 73)
+
+- **How to set an HC-06 to 57600** (manual 1.7, a row in Part 10's table, and
+  the READMEs' command section). The board talks to the Bluetooth module at
+  57600 and an HC-06 leaves the factory at 9600, which shows as garbage on the
+  phone; the manual gave the 57600 but not how to get the module there. Now it
+  does: `AT`, then `AT+BAUD7`, from a USB-serial adapter at 9600 with the
+  module unpaired; the line endings the two HC-06 firmwares want;
+  `AT+UART=57600,0,0` for an HC-05; and why the firmware stays at 57600 (its
+  timing on that port). Asked by Dan Wiering.
+- **A cheat sheet in the manuals: Appendix E.** Every command on one line,
+  with what keeps a change over a reboot — it saves itself, an `ES` group
+  keeps it, or nothing does; every line the board prints by itself — at
+  start-up, from the receiver, in a holdover, from the loops, the calibrations
+  and the span jumper, and the firmware faults — with what it means and what
+  to do; the replies a command gets (saved, not saved, refused, not in test
+  mode, unknown); and what the LED clock and the two LEDs on the board show.
+  Part 7 points to it. The messages are the firmware's own words, in English
+  in all three manuals. `cheatsheet_test` holds the sheet to the firmware:
+  every verb the console takes is in it and nothing else, the three manuals
+  list the same commands and messages, and every message quoted is text the
+  firmware prints — a new command fails it until the sheet has it.
+- **A second cheat sheet: the BlackPill's pins (Appendix F).** Every pin the
+  firmware uses, in the groups a board is wired in — the core of André Balsa's
+  design, the phase detector and the picDIV, the AD5680, the SPI TFT, the
+  optional parts — with what the BlackPill itself takes, the pins that only
+  look free and why, and what is still free (no ADC channel is). It follows
+  the pin list written on the forum in answer to the question, checked against
+  the sources. Section 1.3 and the READMEs' pin table point to it, and
+  `cheatsheet_test` holds it to the firmware: every pin that `gpsdo_config.h`,
+  `gpsdo_dac_ext.h`, the TM1637 and Serial2 assign is in it, the same in all
+  three manuals. Asked by Erry (Erry74) on the EEVblog forum.
+
+### Fixed (build 73)
+
+- **`HM` blamed every cut-short virtual holdover on "a lost lock"**, though
+  anything that stops the learning cuts one short: a holdover (`MH` too), test
+  mode, a calibration, another algorithm. An `MH` before the model had earned
+  its holdover read as a lost lock. The line now says
+  `N cut short (lost lock, holdover, test or calibration)`, and 4.7 says what
+  cuts one short; the count itself was right. `holdglue_test` checks that an
+  `MH`, `TEST` and a calibration each cut one short and that the report names
+  them.
+- **The firmware's own help (`H`) and the READMEs gave `LTO` and `LTR` in ADC
+  counts.** Both have taken volts since v1.06 and refuse a count with the
+  conversion spelled out; the help and the READMEs now say volts. The tuner's
+  Help no longer describes, under `RP / RR`, a one-key ESC pause the firmware
+  does not have — four lines left over from a toggle that was removed. And
+  Part 3.1 no longer sends a caught firmware fault to `RB`: after a
+  `configASSERT` the console does not answer, and only the reset button or the
+  power brings the board back.
+- **`KP`, `KI`, `KD` and `IL` say how to keep what they set**, as `BC`, `BS`,
+  `NS` and the other loop settings always did:
+  `[not saved — run 'ES PID' to keep it]` after a value, and a value out of
+  range is refused with
+  `[not saved — value out of range; accepted range shown above]`. Up to
+  build 72 they printed the value and nothing more, though Part 7 said the
+  reply names the group that keeps a change; Part 7 now says it under the
+  table as well. `testmode_test` runs the real handler instead of a stand-in:
+  each of the four set, refused, read back, and in test mode.
+- **The 6-digit TM1637 shows HH.MM.SS, not HH:MM:SS.** On the author's module,
+  which has a decimal point on each digit and no colon, the points after the
+  hours and the minutes blink with the seconds (mask `0b01010000`). The code
+  was right; the manual (5.4), the READMEs and two comments said colons, the
+  one beside the mask calling the other mask (`0b00100100`) right, after an
+  example in the bundled TM1637 library's header that its own bit table
+  contradicts. The comments and the example are corrected; nothing on the
+  display changes.
+- **The READMEs put the 1PPS capture on TIM3.** It is TIM2 CH3 on PB10 — the
+  timer the OCXO clocks through PA15, which is why one capture gives the cycle
+  count of a GPS second — and TIM3 drives only the backlight. The pin table,
+  the walk through the loop and the dither section now say so.
+- **The AD5680 boards' reference is an ADR4540 at 4.096 V.** The manual, `H`
+  and the tuner's help told such a board to set `DV 5.00`, and the code's
+  comments and the READMEs named a REF5045 at 4.5 V. Now they all say ADR4540
+  and `DV 4.096`; one DAC step is 15.6 µV.
+- **`GI` called the receiver's generation unknown, under the lines that name
+  it.** On a receiver nothing was written to, the first line read
+  `receiver generation not known yet` for good: only an ACK to a setting or a
+  CFG-VALGET answer decided it, while MON-VER, two lines below, said hardware
+  00080000, protocol 22.00 — an M8. MON-VER now decides it until an answer
+  does: a u-blox 5 to M8 takes the legacy messages, an F9 or M10 CFG-VALSET. A
+  legacy receiver that refuses a setting, a u-blox 6 refusing CFG-GNSS among
+  them, is no longer sent it again as CFG-VALSET.
+- **The flash-ring notes still described the ring of v0.96.** They switched it
+  with `FR 1` / `FR 0` + `ES` — a read-only status command since then, and in
+  PL and ES even a runtime toggle — had the firmware in sectors 0–5 (it
+  reaches into sector 6), a boot line that no longer exists, v0.95's sizes,
+  and an erase count that climbs after the sector is erased from outside (it
+  starts again at 1). They now describe v1.10: no switch, `CR YES` or an
+  erased sector 7 back to defaults, and sectors 0–6 to erase by hand while
+  keeping the ring.
+
+### Changed (build 73)
+
+- **The version is v1.10:** `PROGRAM_VERSION`, the tuner's `TOOL_VERSION` (the
+  tuner says so when it meets a v1.09 or a v1.08 board), the PDF titles, and
+  the version lines of the manuals and the READMEs. The manuals' size note
+  (1.8) gives build 72 as compiled on 20.11, about 12 KB more than the figure
+  it had. Where something needs build 72 or later, the tuner README and the
+  tuner itself (when a board does not answer `EB` or `EL`) now name both:
+  build 72 or later, released as v1.10. Only the sketch's files that build 73
+  changes say `Part of GPSDO v1.10.73rt`; the others keep the build that last
+  changed them.
+- **The LED clocks name what runs** (TM1637 and HT16K33): the procedure's name
+  in the first three digits and, on the fourth, the spinner `CAL` always had —
+  `OuP` in the OCXO warm-up, `Sur` in survey-in, `CAL` in `C`, `Ctu` in `CT`,
+  `LC` in `LC`. Up to build 72 the warm-up and the survey-in ran a wave across
+  every digit and every calibration said `CAL`. One function,
+  `led_busy_frame()`, now draws the frame for both clocks; a 6-digit TM1637
+  leaves its last two digits blank. `ledbusy_test` reads the five words back
+  through a seven-segment font of its own and checks the spinner and which one
+  wins when two run.
+- **Nine PDFs from one `make_pdf_manuals.cmd`.** `tools/md2pdf.py` now builds
+  the tuner's manual and the flash-ring notes beside the manuals, in the three
+  languages, without a page per section for those two short ones; each links
+  its PDFs at the top, as the manuals do. The tuner manual's match / mismatch
+  list became two paragraphs: Python-Markdown printed the code line nested in
+  it as plain text.
+
+### At release (2026-11-24)
+
+- **v1.10 is a feature freeze.** The root `README.md` says so in a new Status
+  section, and the READMEs' Roadmap in place of Planned. On the author's
+  boards algorithm 13 keeps the filtered phase within 1.3–1.7 ns rms of the
+  GPS pulse, and what is left is set by the hardware, not by the control law.
+  From here a release fixes bugs, each with a test that reproduces it, tunes
+  defaults against measurements and keeps the documentation true; a new
+  algorithm or feature waits for a measurement that shows a limit the firmware
+  itself sets.
+- **The READMEs still had the external DAC as planned.** Their section on it
+  said that enabling `GPSDO_DAC_EXT` is a compile error because the driver is
+  a stub, the dither note that the DAC and the dither engine exclude each
+  other, and the Roadmap listed the AD5680 under Planned. None of it has been
+  true since v1.06, which brought the driver and the runtime choice of path,
+  `DAC PWM|DITH|EXT`; the manual already said so. All three now describe what
+  is there, and the command table gives `DAC` its argument.
+- The manuals' boot log shows build 73's banner, 1.8 its size (346 224 bytes
+  by the IDE's count, 346 712 by the board's) and the tuner manual's
+  status-bar example is build 73's. The firmware is build 73 as compiled on
+  22.11 (image CRC32 6BF4FFFE on the author's board).
+- The time-zone table now comes from IANA 2026f, regenerated after that image
+  with the tuner's Generate `gpsdo_tz_table.h` button. Manitoba has kept UTC-5
+  all year since 2026-11-01, so America/Winnipeg, with Canada/Central and
+  America/Rainy_River, is EST5 instead of CST6CDT; with 2026d its local time
+  ran an hour behind. Only the table's data changed.
+
+### Added (build 72)
+
+- **Holdover steered by a learned model (`HM`, algorithms 10–13).** Until now
+  a holdover on algorithms 10–13 froze the DAC (algorithm 9 alone steered one,
+  from its learned tempco). While the loop is locked the firmware now fits,
+  minute by minute, the code on the pin against an ageing line, the BMP280's
+  pressure and a second input (`HM X`: BMP280 temperature by default, AHT,
+  LM75, the INA219's oven current, or none), both through a first-order lag
+  (`HM TAU`, 120 min), by exponentially weighted least squares with a memory of
+  `HM MEM` hours (48): no history is stored. In a holdover it writes the code
+  the model predicts, once a minute through the fine path, and hands each move
+  to the loop as it makes it (`algo_holdover_rebase()`), so that when the
+  holdover ends algorithms 10 and 11, whose targets are absolute codes,
+  continue from there. A term whose input has not moved stays out; so does —
+  once `CT` has given the gain per LSB — one whose coefficient is past what any
+  oscillator has (1e-8/day, 1e-9/hPa, 1e-8 per degree or mA), and a second
+  input that has moved as pressure did (r² over 0.99); an absent sensor is
+  never fitted. The pressure is the BMP280's own, without `PO`'s offset. A
+  minute in which an input jumps (2 hPa, 2 °C, 20 mA) is not used, and nothing
+  is learned for half an hour after a holdover, while the loop takes the time
+  error back. A span move or another DAC path restarts the learning; `SP`, a
+  sweep, a calibration, `HM 0`, another algorithm or an input that jumps stops
+  the steering. Pressure is in because it is what Dan Wiering's build-71 log says
+  his OCXO follows most closely: r = −0.90 against the code, −0.92 in the
+  8–16 h band (the atmosphere's 12-hour tide), about −3…−6 LSB per hPa. In RAM:
+  a reboot relearns.
+- **Virtual holdovers: each board's own holdover figures.** Every 3 h in lock,
+  once 24 h are learned, a shadow holdover integrates both the model's
+  prediction and a frozen DAC against the code the loop actually wrote, and
+  records the time error after 2, 6, 12 and 24 h. `HM 1` (the default) steers
+  a real holdover only once those have beaten the frozen DAC at 6 h (over at
+  least four of them), and at 12 h and 24 h as soon as there are three and
+  two; the 2 h figure is not part of the test. `HM 2` steers as soon as 24 h
+  are learned; `HM 0` never.
+  The expected time error is printed when a holdover starts and every hour of
+  it, and `HM` lists the figures.
+- **GNSS integrity (`GI`).** Every 10 s the receiver's antenna supervisor (open
+  / short), jamming monitor and spoofing detector are read (`MON-HW`, `MON-RF`
+  on a ZED-F9T, `NAV-STATUS`); a fault counts from the second report in a row
+  until a minute after the last, and is announced. With `GI ANT JAM SPOOF` (or
+  `ALL`) the chosen faults start a holdover like a lost fix
+  (`GNSS integrity fault — auto-holdover engaged`), which ends after an
+  unbroken 10 s of reference without them
+  (`GNSS integrity fault gone — auto-holdover disengaged`). Default: report
+  only. Nothing is sent while the survey-in monitor runs; nothing is sent or
+  printed in the window before a PPS edge where the phase detector reads; a
+  message the receiver never answers is asked once in fifteen minutes after
+  three tries; and a receiver that took no UBX command at boot (a clone under
+  `GPSDO_FAKE_UBLOX`, or no answer to the baud probe) is sent nothing at all,
+  as before this build.
+- **The receiver's masks, delays and constellations (`GE`, `GC`, `CD`,
+  `GNSS`).** The elevation mask, the per-satellite C/N0 floor (`minCNO`), the
+  antenna cable delay with a user delay, and the constellations. Legacy
+  receivers get `CFG-NAV5` (elevation only), `CFG-NAVX5` (`minCNO` only),
+  `CFG-TP5` and `CFG-GNSS`, the last three read, changed and written back (a
+  LEA-6T has no `CFG-GNSS`: `GNSS` is refused there); a ZED-F9T gets the same
+  through `CFG-VALSET`, and its values are read with `CFG-VALGET`. Each setting
+  reports its own outcome. Nothing is written unless set; what is set goes to
+  the receiver's RAM and again at every boot; `OFF` writes back what the
+  receiver reported first after this boot (after a restart of the board alone
+  that is still what was set); `ER` sends what the recalled settings change;
+  systems the receiver already runs are not sent again, because sending them
+  can restart its tracking. `GI` shows the receiver's values beside the
+  firmware's, and on a ZED-F9T reporting two RF blocks, "dual band".
+
+- **Settings backup and restore: `EB`, `EL`, and two buttons in the tuner.**
+  `EB` prints the settings record stored in the flash ring - every setting,
+  the CT / LC / span calibration included - as a header with its length and
+  CRC-32 and lines of 24 bytes in hex. `EL <offset> <hex>` takes the lines
+  back in order, answering each with the offset the next must carry, and
+  `EL END <length> <crc32>` writes the record and recalls it only if both
+  match: a line out of order, bad hex, a byte too many or a record of
+  another layout writes nothing. It is the stored record, not the running
+  state, so a change not yet saved is not in it; the ring's live data (the
+  learned drift, the last code) is not part of it. A record from an older
+  build of this layout (376 bytes and up) restores, and what it lacks reads
+  as unset. The tuner's **Backup…** saves the printout to a text file under
+  a few comment lines; **Restore…** checks the file whole before sending a
+  byte, asks, sends each line only when the last was acknowledged, and
+  offers `RB`.
+- **The tuner: a click on a plot maximises it.** The other plots and the
+  control pane go; a second click or Esc brings them back. A drag still
+  pans, and the right button still opens the plot's menu.
+
+- **A flash check at boot.** Before it starts anything, the firmware checks
+  that the program in flash is still the one that was uploaded. The image
+  carries one word for it, erased in the uploaded file, so every upload
+  erases it again; on the first boot after an upload the firmware writes the
+  image's CRC there (`Flash check: first boot after an upload - CRC32 ...
+  recorded`), and on every boot after that the CRC, computed with that word
+  read as erased, must come out the same (`Flash check: OK ...`). If it does
+  not, the program has changed since - a flash fault, or something that
+  wrote over it - and the firmware stops before it drives the DAC or
+  anything else: `FLASH CHECK FAILED` every 15 s with both CRCs and a request
+  to upload the firmware again, the blue LED flickering, and `RUN` to start
+  it anyway. The tuner shows it as a warning. It is the only write this
+  firmware makes outside sector 7, one word per upload; it cannot catch an
+  upload that was bad to begin with; and a programmer told only to verify
+  against the `.bin` afterwards reports that one word.
+- **The survey-in's limits at run time: `SVT` and `SVA`.** Until now a
+  survey-in ran to the two limits compiled into the build,
+  `GPSDO_SVIN_MIN_SECS` (300 s) and `GPSDO_SVIN_ACC_LIMIT` (5 m). `SVT <s>`
+  sets the minimum time, 10 s to a day, and `SVA <m>` the 3D accuracy, 1 cm to
+  100 m, to the millimetre (`SVA 1.5`); `DEF` gives back the build's, and with
+  neither set nothing changes. Both are saved in the flash ring with the
+  receiver's group (`ES GNSS`, auto-saved) and go to the receiver with the
+  next survey-in — at a `GR`, or at a boot after the receiver has lost power —
+  by whichever of `CFG-TMODE2`, `CFG-TMODE` and `CFG-VALSET` it takes. A
+  survey under way keeps the limits it was started with, and so does the
+  firmware's monitor of it, whose own time limit stays three times the minimum
+  time, at least 10 minutes. Without an argument `SV`, `SVT` and `SVA` report
+  the survey: on or off, the limits and whether they are the build's, where it
+  stands (`now: surveying, 123 s, 7.210 m`) and, when the limits have changed
+  since it started, the ones it runs to. A u-blox receiver ends a survey when
+  both limits are met; the README said either, and now says both.
+- **`GR`: restart the receiver, and set it up again.** `GR`, `GR WARM` or
+  `GR COLD` sends `UBX-CFG-RST`, a controlled software reset: a hot start, one
+  without the ephemerides, or one without anything the receiver knew (u-blox's
+  advice after switching a system off). After it the receiver runs the
+  configuration it keeps in its own storage, at its own baud rate, with
+  nothing this firmware wrote to it, so the GPS task does again what it does
+  at boot — the baud probe, the NMEA, stationary mode, 38400, TIM-TP — then
+  lets `gpsdo_gnss.cpp` read the receiver and write `GE`, `GC`, `CD` and
+  `GNSS` back, asks for its integrity at once, and starts a new survey-in
+  last, with `SVT` and `SVA` as they are then: after the systems, whose change
+  can restart the tracking. The auto-holdover takes the restart for a lost
+  reference from the ask until the receiver is set up again
+  (`GNSS receiver restart — auto-holdover engaged`), and the loop comes back
+  as after a lost fix, on 10 s of clean reference; the frequency averages
+  start again. The console says each step, ending with
+  `GNSS restart: done in 9 s`. `GR` is refused during a calibration and while
+  the GPS tunnel is open, and `T` while a restart is under way. A receiver
+  that has taken no UBX command is set up again without the reset. Throughout,
+  the GPS task waits with `vTaskDelay()`: it runs above the console, the
+  sensors and the display, and a spin in `delay()` would starve them.
+- **What the receiver is, in the report.** At boot and after a `GR` the
+  firmware asks the receiver for `MON-VER` and reads the answer with a parser
+  of its own, since it is longer than the other monitor frames, keeping it
+  only with a good checksum. `GI` shows the model, firmware and protocol
+  (`receiver LEA-M8T-0, firmware TIM 1.10, protocol 22.00`) and the software
+  and hardware versions; `GI`, and `GE`, `GC`, `CD` and `GNSS` without an
+  argument, end with the survey-in and the last restart
+  (`GNSS restart (GR): last 2 min ago, hot start, took 9 s; 1 since boot`).
+  About 250 bytes of RAM.
+- **A receiver that has lost its settings is set up again.** Everything the
+  firmware sets in the receiver lives in its RAM, and a receiver that restarts
+  by itself comes back on what it keeps in its own storage. On Dan's V3 board
+  on 19.11 (Jaroslaw; the build of 14-16.11) one did, 88 s after power-on:
+  five seconds without pulses, its survey-in frozen at 89 s
+  (`valid=0 active=0`) and no TIM-TP from then on. Nothing told the firmware,
+  and the night ran in navigation mode without the sawtooth correction: the
+  detector's phase 11.4 ns rms and the filter's 6.6 ns, against 2.3 and 1.4 ns
+  on the same board in Time Mode on 15-16.11. Three signs tell it now: the
+  survey-in it was running stops without a position (three answers in a row);
+  its uptime — NAV-STATUS's `msss`, asked with the integrity polls every
+  10 s — comes back short of the board's clock; or no NMEA sentence arrives
+  for 10 s, since it came back at the baud rate it keeps, or is gone. The
+  console says which (`GNSS: the receiver has lost its settings - …`), and the
+  GPS task sets the receiver up as a `GR` does, without the reset — the baud
+  probe, the NMEA, stationary mode, 38400, TIM-TP, then `GE` `GC` `CD` `GNSS`
+  and the integrity polls, and last a new survey-in, decided as after a
+  restart: the old survey's `valid=1`, which a receiver keeps over a reset
+  while its Time Mode is gone, does not count, a time-only fix does. The loop
+  holds over meanwhile, as for a `GR`, and the console ends with
+  `GNSS: set up again in 21 s`. Not during a calibration, which needs the
+  pulses: it waits for the end. Not within 10 minutes of the last one, so that
+  a receiver that keeps restarting is not kept in set-ups, and one that has
+  gone is looked for again 10 minutes later. A `GR` asked meanwhile does it
+  all. After the GPS tunnel, and after a change of systems, which may restart
+  the receiver's tracking, its uptime and its survey are taken afresh. The
+  report says it under the restart's line
+  (`set up again (lost settings): last 3 min ago, …`), and the tuner's GNSS
+  tab follows it as it follows a `GR`: it says so, logs what the board says
+  meanwhile and reads `GI` after it, leaving the settings in the tab as they
+  are.
+- **A survey-in only to a receiver that takes one, in its own generation's
+  message.** Before it starts a survey-in the firmware now asks the receiver
+  what it is (`MON-VER`, read before the scheduler too) and says it in one
+  line (`GPS: receiver LEA-M8T-0, firmware TIM 1.10 - u-blox M8, …`). A
+  receiver whose firmware is not a timing one (`SPG`, `ADR`, an M8's `HPG`; a
+  u-blox 7) is sent no survey-in and nothing is monitored
+  (`LEA-T: not a timing receiver - no survey-in is sent to it; …`); a ZED-F9P
+  (`HPG` on an F9) surveys in for a base station and is tried; a u-blox 6,
+  which names no firmware, gets `CFG-TMODE`, and is taken for a navigation
+  receiver if it refuses that and reports no survey. The others get their own
+  generation's message alone — `CFG-TMODE` a u-blox 6, `CFG-TMODE2` an M8,
+  `CFG-VALSET` an F9 or later — instead of all three in turn, and the survey's
+  status is asked by the message the generation answers (`NAV-SVIN` first on
+  an F9). With no `MON-VER` answer it goes as before.
+- **The tuner: a GNSS tab, the tabs in rows, and a dark theme on Windows 10.**
+  The GNSS tab sets what `GNSS`, `GE`, `GC`, `CD`, `GI`, `SV`, `SVT` and `SVA`
+  set, filled from the report `GI` prints. **Send and restart** sends only
+  what differs from what the board holds — each setting is saved on the board
+  as it is set, so nothing is written twice — then `GR` with the start chosen
+  beside it, after asking; **Restart only** restarts the module alone. Under
+  them, what the module says: the module and its firmware, the antenna, the
+  jamming and spoofing states, the faults, what it runs now, the survey-in,
+  the last restart and the satellites in use — never the position: the
+  satellites are the telemetry's count and HDOP alone, and every line shown
+  goes through the filter of **Redact position**. The tabs sit in rows now, as
+  many as the window's width needs, instead of behind scroll arrows, each in a
+  place that does not move when another is chosen. **Theme** — Auto, Light or
+  Dark, remembered in an .ini file in the user's settings folder — gives a
+  dark window on Windows 10, whose own Qt style draws light controls whatever
+  the palette: there the tuner switches to Fusion with a dark palette and
+  darkens the title bar. Auto follows the system's app mode, as on Windows 11.
+  New host test `tuner_gnss_test.py` (24 checks) on the reading of the report
+  and the choice of commands; the window itself, run offscreen, kept every tab
+  inside its rows from 1366 px down to the narrowest pane and moved none when
+  another was chosen, filled the GNSS tab from a board's report with no
+  position anywhere in it, sent only the changed setting and then `GR HOT`,
+  and went to Dark, Light and Auto, remembered.
+- **Test mode (`TEST`).** `TEST ON` turns the loop off and leaves the DAC to
+  the operator — `SP`, `up`/`dp` — for measurements the loop would fight, such
+  as the EFC's span; `TEST OFF` puts back the code the test began at, to the
+  last of its 24 bits, and the loop takes over from it as after a holdover:
+  the frequency averages start again, and its first step comes on averages of
+  the restored code alone. Nothing is written to the flash while it lasts:
+  every command that would — `ES`, `EE`, `EL`, `CR`, `LRN R`, `SPAN CLR` and
+  every setting that saves itself, given a value — is refused before it
+  changes anything, and the flash ring itself refuses any write; the
+  calibrations are refused too, as they would take the DAC from the operator.
+  The holdover model neither steers nor learns, learns nothing for half an
+  hour after, and in a holdover that goes on after `TEST OFF` decides again
+  whether to steer; a calibration that asks to start by itself and a move of
+  the span jumper wait for the end, and the correction statistics (`CS`) leave
+  the operator's codes out. Every display says so: a magenta
+  `TEST MODE  LOOP OFF` bar on the TFT, its digits never green, a blinking `T`
+  on the OLED and `TST` on the LCD, `tESt` on the LED clock, `TEST` in the
+  report's trend, and the tuner's state label in red. In RAM only, so a reboot
+  ends it; refused during a calibration, the warm-up or a save under way; no
+  time limit. New host test `testmode_test.py` (136 checks) holds the refusal
+  lists to every console handler that saves — a new one fails it until it is
+  listed — runs `TEST` and `SP` as the dispatcher does, and reads the gates in
+  the other files; `holdglue_test` has the model in test mode, and the tuner's
+  Help has `TEST`.
+- **The tuner: the span jumper's calibration on the Calibration tab.** Under
+  the detector's constants, read only, what `SPAN` says of the EFC span
+  jumper — the `DAC` report prints the same lines, and either fills the box:
+  the position the jumper is in and, for FULL and for REDUCED, what `CT`
+  measured there, K in mHz/LSB and in LSB/Hz and the null, or why a position
+  has none yet; then their ratio and the code pair. It is read at connect, and
+  again two seconds after a `SPAN:` message or the end of a `CT`, which change
+  it — not while the read at connect, a backup or a restore is under way. The
+  span report's lines are the box's alone, and the windows that collect the
+  GNSS report and `KL`'s listing close when another reply begins. New host
+  test `tuner_span_test.py` (80 checks) on reports made from `span_report()`'s
+  own formats; the window itself, run offscreen, filled the box from a `SPAN`
+  reply with a telemetry block in the middle, showed a position not yet
+  measured, and read `SPAN` again once after a burst of span messages.
+
+### Fixed (build 72)
+
+- **Algorithm 11 learned of a real excursion in lock late.** Its pre-filter
+  goes fast (`filt` = 1) while the phase is out of the window, but only before
+  lock, and `s_locked` is a stopwatch: in lock the loop stayed smoothed until
+  the *filtered* phase had walked out of the window, and until then the PI saw
+  a real excursion through an average `LTC`/`LFD` seconds long. The comment
+  above the test said the stopwatch no longer decided how hard the loop hit
+  the EFC; in lock it still did. Zsolt Zsiros found it (pull request bed742a)
+  and proposed dropping `!s_locked`. That alone breaks the other thing the
+  condition does: it lets a locked loop ride out a single wild reading.
+  Smoothed, a 300 ns reading moves the filtered phase by 15 ns at `LFD 3` and
+  nothing happens; unsmoothed it reaches the PI at full gain, takes the
+  filtered phase out of the window, and LOCK drops for at least `LPF` × `LTC`
+  seconds, and with it what the lock gates: the live store, the span module
+  and `CS`.
+
+  Now, in lock, the pre-filter goes fast once the phase has been outside the
+  window for **three readings in a row**. The outlier gate in front of the
+  loops holds back a single jump of more than a quarter of the detector's band
+  but lets a pair through as two readings in a row, and below a quarter of the
+  band (about 400 ns on the author's board) it lets everything through: three
+  is the smallest count that neither a single wild reading nor a pair can
+  make. Before lock nothing changes, and the comment now says what the code
+  does.
+
+- **From a review of the whole sketch for defects** (compiler warnings, a
+  static analyser, sanitizers on the host tools, and reading):
+  - **The human report could write four bytes past its buffer.** `sa()`
+    stopped two characters short of the 640-byte buffer, but the line ends are
+    written one character at a time, and a report that had filled up still
+    wrote three of them. With everything on - `TL 1`, algorithm 13 in a
+    holdover, every sensor - the report comes to about 640 characters. The
+    buffer is now 800 bytes and `sa()` keeps 48 free, more than all the single
+    characters either report writes (37 in the tab report, 24 in the human
+    one).
+  - **A loop step taken without the control state.** The control task claimed
+    the step and then read the code, the algorithm and the holdover flag; a
+    pass that could not take the mutex within 10 ms went on with code 0 and
+    algorithm 0, which restarts the loop that was running and, on one second
+    in 429, writes a code computed from zero. The state is now read first,
+    and without it the step waits for the next pass, 200 ms later.
+  - **`KP`, `KI`, `KD`, `IL`, `DV` and `AV` accepted `nan`.** Their range tests
+    were written as "refuse if below or above", which a not-a-number passes,
+    and the C library reads `nan` as one. A gain of NaN went into the loop.
+  - `CT` reset the lock statistics only when the auto-save succeeded; the step
+    after a calibration is a jump either way.
+  - The tab report's Vdd column divided by a reading of zero (a build without
+    `GPSDO_VDD`, the first pass after boot) and printed the result; it is
+    0.000 now, as on the panels.
+  - The GPS tunnel's timeout and the GPS task's read burst compared against
+    `millis()` + a time, which wraps once in 49.7 days: a tunnel opened in the
+    last five minutes before that closed at once.
+  - `MLP` with a number near 2^30 shifted it out of the word and accepted
+    what came back.
+
+- **Command replies broke after every number.** `cli_putint()` and
+  `cli_putfloat()` ended the line themselves, while nearly every reply goes
+  on after the number: `LL` came out as 30 lines instead of 9, each " LZO=",
+  " Ki=" starting a line of its own; `LP`, `FA`, `LRN`, `SAW`, `LPOL` and `MM`
+  the same; and `LTO` / `LTR`, which end with text, ran into the next reply
+  (`counts)lock_ns_lim=100`). The two now leave the line open, and the 48
+  places where a number does end its line use the new `cli_putintln()` /
+  `cli_putfloatln()`. Older than this build; Jaroslaw's first boot log of it
+  showed it. `SAW` also printed its flags in decimal after "0x"; hex now.
+- **The tuner reads the corrected replies.** `LL` fills each stage's Kp, Ki,
+  Kd and IL from one line, and still reads the old layout from older
+  firmware; an `LP` reply on one line is taken at once rather than when the
+  next line arrives; and the FA windows fill at all now - the tuner looked
+  for `DPLL=` and `LOCK=` on one line, and they never were.
+- **The manual's flash map (2.1, 2.2)** put the firmware in sectors 0-5
+  (256 KB, not the 384 KB it said) and called sector 6 spare. Build 72
+  reaches into sector 6, and the manual's erase example
+  (`erase 0x08000000 0x0803FFFF`) left it unerased. Both now say 0-6.
+- **Backup and Restore held their own line back.** The Save dialog after
+  `EB: end`, and the messages after the restore's `EL:` answers, were opened
+  inside the handler of the line that called for them, and a modal dialog
+  runs an event loop of its own: every line that arrived while it was open
+  was logged and shown first. Jaroslaw's capture of 11.11 has `EB: end` eight
+  seconds and eight reports after the printout. The dialogs now open once
+  the line has been handled, as the flash check's warning already did; the
+  backup file itself was always whole.
+- **The banner's CRC depends on the file the board was flashed from.** The
+  manual (1.8) said two boards flashed with the same binary print the same
+  CRC; only from the same kind of file. The linker leaves 8 bytes of
+  padding after the vector table: the `.bin` carries them as zeros, the
+  `.hex` not at all, so a tool flashing the `.hex` leaves them erased. Build
+  72 of 11.11 reads 460FD96D from its `.bin` and CF75AFD9 - Jaroslaw's board -
+  from its `.hex`. Manual 1.8 and 2.6 say so now.
+- **Every boot started a new survey-in.** Before it starts one, the firmware
+  asks the timing receiver whether it is already in Time Mode: a receiver that
+  kept its power through the reset keeps its surveyed position, and a new
+  survey throws it away. On Jaroslaw's receiver the check never fired. All four
+  boots in his captures started a survey, twice from 3 s when the last one had
+  ended hours before, and each time the PPS ran in navigation mode until the
+  survey was over: 6 to 44 minutes, with the detector's phase noise at 7.5 ns
+  rms against 2.2 ns in Time Mode. What the receiver answered was never
+  printed, so the captures cannot say why. The check now covers the three
+  likely reasons. It takes `valid` alone, as the survey monitor always has; it
+  wanted `active` down as well, and some receiver firmware leaves it up after
+  a survey. It asks TIM-SVIN a second time when the first question goes
+  unanswered for 500 ms. And it asks NAV-STATUS too: a time-only fix is Time
+  Mode, whatever the survey flags say. It prints the answer before acting on
+  it, `LEA-T: receiver at boot: survey valid=… active=… dur=…s acc=…mm, fix …`
+  (never the position), so a receiver that restarts together with the board,
+  and so does need a new survey, will show up as one.
+- **The tuner wrote a series of commands in one go.** **Read all** on the algo
+  12 tab is 15 commands and **Send limits** 11, and the tuner's serial thread
+  wrote out whatever was queued at once. On 13.11 the second of two Read alls
+  three seconds apart got no answer to its last three commands (`MLP 8`–`10`).
+  Commands now go one at a time, at least 150 ms apart: a series takes two to
+  three seconds, a command typed in the command box still goes at once, and
+  the order is kept. The read after start-up was already spaced this way.
+- **The tuner's plots froze a week into a session.** They hold a week of
+  telemetry (`MAXPTS`, 604 800 seconds) in rings that drop the oldest second
+  once full, but `_push()` told whether a series already had the current
+  second by comparing its length with the time axis's, and both stop growing
+  at 604 800: from then on every new sample was taken for one already held and
+  dropped. The plots stayed as they were when the week ran out while the time
+  axis moved on; logging to a file was not affected. Older than this build
+  (build 71's tuner has it too); found while looking into Dan Wiering's report
+  of a long-running tuner whose traces had gone. Every ring now counts the
+  samples it has been given, which the ring does not cap, `_push()` compares
+  those, and a gap longer than the ring is padded with one ring's worth of NaN
+  rather than the whole gap. **Clear plots** was always a way out. New host
+  test `tuner_history_test.py`, 118 checks; the window itself, run offscreen
+  on a 20-second ring, drew 60 seconds out of 60, where build 71's froze after
+  20.
+- **The manual had the blue LED backwards.** 5.5 called the LED on PC13 "fault
+  only" and "not a heartbeat", with a dark blue LED the good state, while 10.1
+  and the code have it toggled by the 2 Hz timer interrupt: it blinks once a
+  second while the firmware runs, rapid blinking means a caught fault or a
+  failed flash check, and a blue LED that has stopped blinking means the board
+  is not running. 5.5 says so now, and so do the READMEs' LED and pin tables,
+  which had it blinking on the 1PPS: it runs on the 2 Hz timer, GPS or not. A
+  review of the whole English manual found more (fixed in all three
+  languages): the CPU-load paragraph of 5.1 sat inside the display's code
+  block; five `0|1` cells in Part 7 had an unescaped pipe, which GitHub splits
+  into an extra cell; algorithm 13's line in 3.4 had lost half a sentence; the
+  bound on Q (4.6a) was said to double the short-tau ADEV, which it halves;
+  `GPSDO_LTIC` was "required for algorithms 10, 11, 12" (all of 10–13 need
+  it), and `LTIC: running UNCALIBRATED` was put down to algorithms 10/11/12,
+  though only 10 prints it; `GPSDO_UBX_CONFIG` and the boot log had the
+  receiver "switched to binary mode" (it is configured with UBX messages, and
+  its NMEA keeps flowing); `bumpbuild.py` was run without the sketch folder it
+  needs; and 1.8 gave the size in kB of 1000 bytes while the rest of the
+  chapter counts KB of 1024 (about 326 KB, some 58 KB to spare).
+- **The older Time Mode message was given the accuracy limit in the wrong
+  unit.** A receiver that refuses `CFG-TMODE2` is sent `CFG-TMODE`, whose
+  survey-in limit is a variance in mm², as `TIM-SVIN` reports it, not an
+  accuracy in mm. It was sent the plain millimetres, 5000 for 5 m: a limit of
+  about 7 cm. It goes squared now, 25 000 000 mm² for 5 m, at most what the
+  field holds; the firmware's own monitor of the survey has always taken the
+  square root of what `TIM-SVIN` reports. With `SVA` setting the limit this
+  matters more. `gpsrestart_test` has a receiver that takes only `CFG-TMODE`.
+- **The output path does not save itself, and the manual and the tuner's Help
+  said it did.** `DAC PWM|DITH|EXT` answers
+  `[not saved — run 'ES ALGO' to keep it]`, and `ES ALGO` keeps it — as does
+  an auto-saving `DV`, `AV` or `VS`, which write the same group. Part 7 of the
+  manual says so now, in its table and in the two saving regimes above it,
+  whose list of the settings that save themselves also gained the ones it
+  lacked: `SVT`, `SVA`, `DV`, `AV`, `VS`, `BL`, `HM`, the GNSS settings and
+  algorithm 13's `KR`, `KQ`, `KT`, `KC` and `KF`. The tuner's Help and a
+  comment in the settings store said the same and are corrected.
+- **Three older faults, found by the review of test mode.** On a 6-digit
+  TM1637 the clock wrote its digits without telling the frame cache, so a
+  status frame that matched the last one — `oooo` at a second loss of the
+  fix — was skipped and the clock stayed frozen. Algorithm 9's thermal tracker
+  gave the first second of a holdover the weight of the whole time since the
+  last holdover's last second (dt / 120 s of it, hours) and pushed its fast
+  average far past the reading, into an oversized thermal step held only by
+  the ±250 LSB clamp; the weight is now at most 1. And a loop step could be
+  taken between a flush being asked for — after a calibration, a span move or
+  a receiver restart — and the pulse that makes it, on averages of a code no
+  longer on the pin; the step now waits for the flush.
+- **The baud probe took any byte for an answer.** The firmware finds the
+  receiver at 38400, 9600, 19200, 57600 or 115200 by listening, and a rate
+  counts there only with a whole NMEA sentence whose checksum agrees. But when
+  nothing was heard it polled each rate and took any byte for the receiver's
+  answer, and the check after the switch to 38400 did the same. A receiver
+  talking at another rate gives bytes too — the probe's answer sent at 9600
+  makes 228 of them at 38400 — so one that came up late was taken at the first
+  rate tried, and one that refused the switch passed for switched whenever its
+  sentences fell in the window: the firmware then listened at 38400 to a
+  receiver still at its own rate. Both take a whole UBX frame now — the sync,
+  a length up to 100, the payload, both checksum bytes — or a whole sentence,
+  and the listening takes a whole frame too, so a receiver that sends only UBX
+  is found without a poll (`GPS: UBX traffic at …`). `tools/uartsim` puts the
+  probe's answer through all 25 pairs of the five rates as well as NMEA, with
+  the bytes a framing error spoils dropped and kept: the true rate in every
+  run, never another.
+
+### Changed (build 72)
+
+- **After a steered holdover algorithms 10 and 11 add the model's move to
+  their target** (`integ`, `s_integ`); 12 and 13 start from the code on the
+  pin anyway and the dispatcher discards it for them. Without a steered
+  holdover nothing reaches them: the hand-over is zero.
+- **The settings block grows from 400 to 428 bytes** for the `HM` and `GNSS`
+  settings and the survey-in's limits, appended under the existing rule: no
+  version bump, an older record reads them as unset (the defaults). `ES HM`
+  and `ES GNSS` save the two groups; the commands auto-save them.
+- **The tuner's command reference** (its Help tab) lists the new commands:
+  `HM` and its settings, `GI`, `GE`, `GC`, `CD`, `GNSS`, `GR`, `SVT` and
+  `SVA`, and the `HM` and `GNSS` groups of `ES`. It now has every command the
+  firmware takes: `up1` / `up10`, `dp1` / `dp10` and the flash check's `RUN`
+  were missing, and what build 72 changed in `SV`, `T` and `ES` is in it; its
+  intro no longer says that nothing is kept without `ES`. New host test
+  `tuner_help_test.py` (347 checks) holds the two together: every verb
+  `gpsdo_cli.cpp` takes must be in the Help tab and in the firmware's own `H`,
+  and the Help tab may name nothing else, so a new command fails the tests
+  until both helps have it. The firmware's `H` said that `ES` saved `SV`; it
+  saves itself, from the next survey-in.
+- **The version is v1.09:** `PROGRAM_VERSION`, the tuner's `TOOL_VERSION` (the
+  tuner says so when it meets a v1.08 board) and the PDF titles.
+- **The manual has a new section 4.9**, the build 72 commands by example:
+  what `HM`, `MH`…`MD`, `GI`, `GE`, `GC`, `GNSS` and `CD` answer, in the
+  firmware's own text (taken from its code running in the host tests against
+  a simulated oscillator and a simulated LEA-M8T; the numbers are the
+  simulation's), a table of what each `HM` setting is for, and the 1PPS
+  output against UTC. On algorithms 10–13 the picDIV's 1PPS sits a constant
+  ≈ 1 µs after the receiver's, because the detector's ramp runs from the one
+  edge to the other; `CD`'s user delay takes that out, and the section says
+  how to find its sign on the receiver, how to measure the offset and what
+  the step does to the loop. The manual's own version lines now read v1.09,
+  build 72: the banner in 3.1 (its compile time, CRC and size are no longer a
+  particular build's), the size note in 1.8 and the heading of the known
+  quirks. "Since build NN" where it dates a behaviour is history and stays.
+
+- **`ES ALGO` saves algorithm 12's block too.** Algorithm 12 alone needed its
+  own `ES ALGO12`; everything else about the algorithms went under `ES ALGO`.
+  One name now does both, in one write, and the hints the algorithm-12
+  commands print say `ES ALGO`. `ES ALGO12` is still taken and does the same.
+  The commands that auto-save the algorithm group (`DV`, `AV`, `VS`) still
+  write that group alone, so a limit being tried out is not committed because
+  one of them was set. In the tuner the button reads **Save (ES ALGO)**.
+- **The tuner: every button says what it does** when the pointer rests on it:
+  which command it sends, and for the Apply / Set buttons that the value
+  takes effect at once and which Save keeps it.
+- **The tuner reads the board once it has finished starting.** On connect it
+  sent its two dozen read commands 0.3 s after the port opened, and a board
+  just reset (its USB port comes back with it, and the firmware waits up to
+  3 s for the PC) was still starting: the commands waited in its buffer and
+  were answered in the middle of the sensors', the display's and the
+  receiver's start-up lines. The tuner now waits until a report has arrived
+  and no start-up line has come for 1.5 s (the survey-in status, repeated
+  every second, does not count); with no report at all - no PPS yet,
+  reports paused with `RP` - 8 s without one, longer than the receiver's
+  baud probe; 30 s in any case; and not at all while the board is stopped by
+  its flash check, until `RUN`. A board already running is read 1.5 s after
+  the connect. A reset seen while connected (over Bluetooth or a UART
+  adapter the link survives it) drops a read under way and reads again after
+  that start-up, and after a restore the read waits for the answer to the
+  `RB` question.
+- **The Polish and Spanish manuals are revised throughout.** Their first
+  translation (GLM-5.3 Max) is rewritten from the English text in proper
+  Polish and Spanish, with consistent technical terms, and the passages where
+  it had changed the meaning are corrected. A few of their headings changed,
+  and the links with them.
+- **The tuner says when the board is in RD, and its CSV carries the holdover
+  model's inputs.** Dan Wiering had switched his board to the tab-delimited
+  report (`RD`) for logging; the tuner plots only the human-readable report,
+  so it stayed connected and drew nothing, without saying why. The state label
+  now reads `RD`, in red, with "type RH for the plots"; nothing is sent to the
+  board, since RD may be set on purpose. The CSV gains four columns at the
+  end, so every earlier column keeps its place: `bmp_hpa`, the BMP280's
+  pressure as printed, which the holdover model always learns from, and
+  `aht_c`, `ina_ma` and `lm75_c`, which `HM X` can choose as its second input,
+  like the BMP280's temperature already in `bmp_c`. A sensor that is not
+  fitted prints zeros, so an all-zero reading goes in as an empty cell,
+  `bmp_c` included. README_TUNER's column list also gains `cpu_pct` and
+  `est_ns`, which the CSV has carried for a while, and says which algorithm
+  fills which Learn-line column. New host test `tuner_csv_test.py`
+  (47 checks); the window itself, run offscreen, turned the label to RD on RD
+  lines and back on the next report, and wrote the new columns to its CSV.
+- **The tuner: algorithms 10-13 on one tab.** The LTIC, LTIC-Lars and LTIC-MLA
+  tabs are one, **LTIC (algo 10-13)**, as the PID tab is for 3-9: the
+  algorithm is picked at the top and its page shown below, and algorithm 13
+  has a page for the first time — `KR`, `KQ`, `KT`, `KC` and `KF`, which the
+  board saves as they are set, and what `KL` says, which the tuner now reads
+  on connect too. Picking a page sends nothing; the pick follows the board
+  when the board changes algorithm, and **Make active** switches the board to
+  the algorithm shown (`LA`), after asking. Six tabs instead of eight. Run
+  offscreen, the window followed the board from 11 to 12, left a page picked
+  by hand alone while the board stayed where it was, sent `LA 13` only after
+  asking, filled the algorithm-13 page from `KL` and from the replies to `KR`
+  … `KF`, and sent what its Set buttons said.
+- **The tuner's PID tab, made over.** Algorithms 3-9 are picked at the top as
+  on the LTIC tab — Make active and what the board runs included — each with
+  the name it has on the firmware's Learn line, a few words on what it does
+  from the manual's table, and only the settings it takes: Kp, Ki, Kd and the
+  integrator clamp for 3-7; for 8 the clamp and the blend's `BC` and `BS`, and
+  for 9 the clamp and `NS`, which had no place on the tab before. What the
+  board gives at connect (`LP 3` … `LP 9`) is kept for every algorithm, so
+  picking one shows its values at once; the answers to `LP 8` and `LP 9`,
+  which have shapes of their own, were not read at all. On the LTIC tab 12 and
+  13 are LTIC-MLA-Alan and LTIC-Kalman, and the pages' titles name their
+  algorithms the same way. Run offscreen, the tab showed each algorithm's
+  settings and no others, filled them from `LP` 3, 7, 8 and 9 and from the
+  reply to `BC`, sent `BC 0.035` and `KP 7 1200`, and followed the board to 7.
+
+### Verification (build 72)
+
+- `tools/loopsim` on the 29.09 plant with the author's settings (`LTC 60`,
+  `LFD 3`, `LPL 100`, `LPF 5`, `LD 5`, `LG 2.130`), three seeds; build 71 /
+  the PR / build 72. A frequency step in lock, peak phase: +95 LSB (about
+  3e-9, the size of the 5 V rail sag) −62 / −62 / −62 ns, +200 LSB −131 /
+  −102 / −109 ns, +400 LSB −229 / −170 / −171 ns, and +400 LSB at `LTC 200`
+  −386 / −180 / −180 ns. The time back inside ±10 ns is the same in every
+  case. On the firmware defaults (`LD 3`, auto gain) the gain is 1–4 %.
+- Outliers in lock, a burst every 30 minutes, through the firmware's outlier
+  gate (`LOOPSIM_GATE=1`); the worst PWM step, and LOCK lost of 23: one of
+  200 ns, 22 / 465 / 22 LSB and 0 / 23 / 0; one of 300 ns, 33 / 692 / 33 LSB
+  and 0 / 23 / 0; two of 500 ns, 54 / 1258 / 54 LSB and 0 / 23 / 0; three of
+  200 ns, 22 / 463 / 467 LSB and 0 / 23 / 23, the price of reacting after
+  three seconds. With the PR, LOCK showed 83 % of the time (44 % at
+  `LTC 200`), and 465 LSB is about 1.5e-8 for one second on this board. A
+  single outlier of 500 ns or more is held back by the gate and changes
+  nothing in any of the three. Two readings in a row were tried and dropped:
+  a pair then kicks as the PR does.
+- With no outliers, build 72 gives the same phase and PWM as build 71, second
+  for second (both algorithm-11 plants, three sets of settings, three seeds);
+  `tools/loopsim/run.sh` on both plants: 5.45 / 5.53 and 7.39 / 7.44 ns, as
+  build 71.
+- The author's logs from builds 68, 70 and 71, 83 hours: no reading lies more
+  than 50 ns from the median of its 11 seconds. On this board build 72 runs as
+  build 71 did until something real happens.
+- Every configuration of the host check compiles clean (20 of 20), and the
+  host tests pass.
+- **The holdover model on Dan's log** (95 h in lock, gain from his `CT`: 2.508e-12
+  per LSB), replayed through the firmware's own model, holdovers started every
+  30 min after 48 h of learning, time error in µs rms / worst: after 2 h 0.05 /
+  0.12 frozen against 0.03 / 0.11 with the model, 6 h 0.30 / 0.57 against
+  0.20 / 0.58, 12 h 0.79 / 1.76 against 0.44 / 1.18, 24 h 2.09 / 4.79 against
+  **0.87 / 1.96**. With the firmware's own schedule (a shadow every 3 h from
+  24 h on) the model was validated at 54 h; ageing alone was worse than frozen
+  (4.1 µs rms at 24 h), and the second input made little difference once
+  pressure was in (BMP, AHT and oven current move as one on that board:
+  |r| = 1.000 between any two). The 24 h starts overlap: in effect one independent day.
+- **The hand-over after a holdover**, in `tools/loopsim` (`LOOPSIM_HOLD`, new:
+  a 6 h holdover steered by a perfect model) on the 29.09 plant: algorithm 11
+  without it moves the DAC back by 6.14 LSB in its first second and its worst
+  phase of the next hour is 24.0 ns; with it, 0.00 LSB and 11.8 ns. Algorithm
+  10: −5.14 LSB and 10.3 ns against 0.00 and 5.4 ns. Algorithms 12 and 13 are
+  the same either way, as they should be. The move is handed over as it is
+  made, so that all of it is there before the loop's first step after the
+  holdover, which the control task runs ahead of the model's tick.
+- **New host tests** (`tools/hosttests`): `holdmodel` 31/31 (the model on a
+  synthetic oscillator: its three coefficients recovered within 1 %, trained at
+  24 h, validated, a 24 h holdover 0.08 µs against 5.6 µs frozen; an absent
+  sensor, a flat input, a copy of the pressure and an absurd coefficient left
+  out; a gap; time going backwards), `ubxmon` 44/44 (decoders and frame
+  builders against frames from pyubx2, an independent implementation; the
+  parser in a stream with NMEA, a false sync, a bad checksum, an over-long
+  frame), `holdglue` 47/47 (`gpsdo_holdmodel.cpp` on the control task's tick:
+  held while learning, steered after, every move handed over before the
+  holdover ends, `SP` / calibration / `HM 0` / reset / the wrap of `millis()`,
+  a `PO` change, a pressure sensor stuck at a constant, the half hour after a
+  holdover, a board without `CT`), `gnssglue` 83/83 (`gpsdo_gnss.cpp` against
+  simulated M8T, F9T and 6T receivers that ACK their polls as the real ones do:
+  nothing written with nothing set, every setting through the legacy messages
+  or `CFG-VALSET`, `OFF` restoring, an M8T refusing four systems, one refusing
+  `CFG-NAVX5` alone, systems it already runs not sent again, faults counted and
+  timed, silence during a survey-in and in the window before a PPS edge, the
+  wrap of `millis()`, a receiver that takes no UBX, one that answers no poll).
+  It found a bug before it shipped: the poll counter was a `uint8_t`, which
+  wraps before the 15-minute `MON-RF` retry it was meant to reach. `holdover`
+  110/110 now includes an integrity fault engaging, holding and ending an
+  automatic holdover, and a manual one kept through it.
+- **Two independent reviews**, of the code and of these documents, by
+  reviewers that had seen neither written, before the build left. In the
+  code: the model's move reached the loop one step late when a holdover ended
+  (the control task steps the loop before the model's tick, so algorithms 10
+  and 11 put the old code back for a second; the simulation above handed it
+  over in the other order and did not show it) — it is now handed over move
+  by move; the receiver module polled receivers the firmware otherwise sends
+  nothing to; an integrity fault came back by itself when `millis()` wrapped,
+  49.7 days after it was last seen; a CFG poll's own ACK was taken for the ACK
+  of the write behind it, so an M8T refusing four systems was reported as
+  set; `GE of` set 0°; a `PO` change stepped the model's pressure; the
+  compiled `CT` gain was taken for a measured one. Each of these but the
+  command-line parsing has a test now that fails with the fix taken out.
+- `tools/loopsim/run.sh` unchanged: 5.45 / 5.53 and 7.39 / 7.44 ns on the two
+  algorithm-11 plants, 0.54 / 0.65 ns on the algorithm-13 night, 2.92 / 3.11 ns
+  on the algorithm-12 plant; `tools/algoswitch` and `tools/spansim` print the
+  same as before this change, line for line. The host check's undefined-symbol
+  test now covers `hm_`, `gnss_` and `sensors_`.
+- Cost, compiled for the Cortex-M4 against the host check's stubs: static RAM
+  +2.2 kB (the model 1712 B, the GNSS module 457 B); on the control task's
+  stack, of the firmware's own frames, `hm_tick()` 184 B + `hm_core_block()`
+  464 + `make_pred()` 96 once a minute, and `hm_tick()` + `hold_enter()` 376 B
+  plus the C library's `snprintf` when a holdover starts; on the GPS task's
+  `gnss_tick()` 48 B (plus `snprintf` when it prints a line) and `gnss_feed()`
+  64; the `HM` and `GI` reports 336 and 328 B on the CLI task's; the settings
+  frames 16–24 B deeper (the block is 20 bytes longer). `SW` shows the real
+  margins on a board, and is the thing to read after the first steered
+  holdover.
+- A review of the sketch for defects, after the two above: the ARM compiler
+  with `-Wall -Wextra` over the host check's configurations, clang's static
+  analyser, the host tools under the address and undefined-behaviour
+  sanitizers, and a reading of the control task, the calibrations, the ISR,
+  counter, DAC, storage, health and time-zone modules and every number the
+  command line parses. What it found is in "Fixed" above. `report_test` grew
+  from 20 to 25 checks: it counts the single characters each report writes,
+  from the source, and fails with the old margin. The host check is clean and
+  the other host tests are unchanged; the loop, span and algorithm-switch
+  simulations do not compile the files this touched. Cost: 320 bytes of RAM
+  (two report buffers).
+- The settings backup: `setbak_test` (35 checks) runs the EB / EL branches of
+  `dispatch()` lifted from the source - a record out of one board and into
+  another byte for byte, an older 376-byte record, and each refusal; three
+  faults put in on purpose (no CRC check, no order check, one byte too many)
+  each fail it. `tuner_backup_test.py` (22) runs the tuner's three format
+  functions without Qt. The tuner itself was run off-screen (PySide6 6.12,
+  pyqtgraph 0.14) against the firmware's EB / EL code compiled for the PC:
+  backup, restore to an empty board, the refusals, a lost line, a firmware
+  that does not answer, telemetry between the lines; and on each plot a
+  click, Esc, a drag and the right button. The host check is clean. Cost:
+  about 420 bytes of RAM (the record's buffer). On Jaroslaw's board (11.11): a
+  backup taken on the build of 10.11 19:53 - the tuner's parser takes the
+  file (400 bytes, layout 6, CRC32 D3765365), byte for byte the `EB`
+  printout of that night's capture; a restore not yet tried on a board.
+- Compiled in the Arduino IDE (Jaroslaw, 10.11): 331 696 bytes of program
+  (63 %; the sector 7 limit is 393 216, so 61 520 to spare) and 55 908 bytes
+  of global variables (42 %). Build 71 was 303 364 bytes of program. The
+  build on Jaroslaw's board since 11.11 (compiled 00:02:56, with the flash check
+  and the CLI fix), in the Arduino IDE: 333 088 bytes of program (63 %;
+  60 128 to spare) - 333 576 by the banner's count - and the same 55 908
+  bytes of global variables (42 %).
+- The CLI fix: a harness that compiles `gpsdo_cli.cpp` for the PC with every
+  other module of the firmware (recording stubs for the core, empty ones for
+  the hardware) ran 103 commands - every handler that prints a number, read
+  and set - before and after: every reply has the same text, with only the
+  line breaks moved, and every reply now ends its line. The tuner, fed the
+  replies of both versions off-screen, fills the twelve LL stage boxes, the
+  PID boxes and the Lars values from either. The flash check: `fwcheck_test`
+  (21) runs its pure part - the CRC with the reference word read as erased
+  (the standard CRC-32 check value, and the plain CRC of the image as
+  uploaded), the first boot, later boots, a bit flipped in the program or in
+  the word, a sector's worth erased, another image uploaded, a CRC of
+  FFFFFFFF; three faults put in on purpose each fail it. The stop loop ran
+  with scripted input: only `RUN` releases it. On the ARM compiler the
+  reference word lands in a read-only section of its own, holding FFFFFFFF.
+  The host check is clean. On Jaroslaw's board (11.11) the first boot after
+  the upload recorded CF75AFD9 and the next read OK, and `LL`, `FA`, `LP` and
+  `LTO` replied one line each; the stop itself has not been seen on a board.
+- The tuner's start-up gate: `tuner_startup_test.py` (20 checks, new; in
+  `run.sh`) feeds it a board's start-up line by line - a boot, a board
+  already running, no receiver (6 s of silence in setup() and no report), a
+  slow baud probe, a board stopped by its flash check and started with
+  `RUN`, a second reset, tab reports, a board that never goes quiet. The
+  tuner itself, off-screen with a fake port, ran the same cases through its
+  real window (30 checks): the read starts 1.5 s after the last start-up
+  line, as the same 25 commands 150 ms apart, and a reset in the middle
+  drops the rest and reads again after the boot; `EB: end` and
+  `EL: restored` are logged before the lines that arrive while their
+  dialogs are open. The earlier tuner tests pass as before (backup and
+  restore against the firmware's EB / EL code, 31; the parsers, 12).
+- The survey-in check at boot: `svinboot_test` (29 checks, new; in `run.sh`)
+  runs the NAV-STATUS decode and the decision, lifted out of `gpsdo_gps.cpp`,
+  on what a receiver can answer after a reset: a finished survey with `active`
+  down or still up, a time-only fix with no survey status, a survey of its own
+  just begun, nothing at all. It also runs the polls themselves, TIM-SVIN and
+  NAV-STATUS with `send_ubx()` and `ubx_cksum()`, against a receiver that
+  answers only when asked: late (the first TIM-SVIN after 700 ms, caught by
+  the second), behind NMEA and an ACK, with a frame cut before or after the
+  flags, or not at all. The NAV-STATUS question adds a fraction of a second to
+  a boot, half a second at the most. The host check is clean in all 20
+  configurations.
+- The tuner's pacing: `tuner_pacing_test.py` (11 checks, new; in `run.sh`)
+  runs the tuner's serial thread on a fake port that answers every command.
+  The 15 commands of Read all go out in order 0.17 s apart (all at once
+  before), every answer comes back, and a single command goes at once. The
+  same run on the real Qt thread passes too, and so do the earlier tuner
+  tests.
+- On hardware (Jaroslaw's board, algorithm 13). The build of 10.11 19:53 -
+  before the flash check and the CLI fix - ran 16 h 03 min overnight
+  (10-11.11), 57 785 reports without a gap or a reset. After the first hour
+  the detector's phase sd was 2.25-2.31 ns in 6 h windows (build 70:
+  2.0-2.3), the filter's phase at most 8.6 ns (99 % within 4.6), one
+  rejection in 15 h, never a holdover or the disturbance mode; the PWM moved
+  26 LSB in the last two hours as the box warmed by 1.3 °C, the phase within
+  5.5 ns. From a reset, inside ±10 ns after 9 min 9 s with one picDIV arm
+  (build 70: 8 min); during that pull-in the gate refused 113 readings and
+  gave way 9 times: giving way widens only the phase, the known limit of
+  build 71's gate. The build of 11.11 00:02:56 (CRC32 CF75AFD9) booted
+  twice: the first boot recorded its CRC, the second read OK. Not yet tried
+  on a board: the stop, and `EL`.
+- On hardware, 11-13.11 (Jaroslaw's board, algorithm 13, build 72 of 11.11
+  00:02:56): 46 h 40 min, 168 027 reports without a gap or a reset. The
+  tuner's start-up gate held: the whole start-up is in the capture, ahead of
+  the first query. From the reset, inside ±20 ns after 7 min 23 s, but inside
+  ±10 ns only after 46 min 43 s: the survey-in took 44 minutes this time (7-12
+  m against the 5 m target; the firmware stopped waiting at 15 minutes, the
+  receiver finished at 44:27), and until then the detector's phase noise was
+  7.5 ns rms, against 2.2 ns in Time Mode. After the first hour (45.7 h): the
+  filter's phase 1.65 ns rms, at most 7.6 ns (99 % within 4.3); the detector's
+  phase sd 2.04-2.43 ns in 6 h windows; not one rejection, never a holdover or
+  the disturbance mode; the PWM within 40916-40942 while the pressure fell
+  from 993 to 978 hPa. The holdover model's first data from a board: its fit
+  after 46 h (ageing −10.1 LSB/day, pressure −1.57 LSB/hPa, BMP −5.2 LSB/°C)
+  agrees in sign and size with an independent fit to the capture, but two days
+  of almost steadily falling pressure cannot separate ageing from pressure,
+  and its virtual holdovers do not yet beat a frozen DAC (after 6 h ±3.32 µs
+  against ±2.93 µs). So it stays in `CHECK` and does not steer, as it should.
+- On Dan's V3 board with a Trimble OCXO (Jaroslaw, 14-16.11; algorithm 13; the
+  build with the survey-in check, CRC32 77275B12, 334 296 bytes by the
+  banner's count): at both resets the receiver answered
+  `survey valid=1 active=0` (1220 s and 4997 mm, then 301 s and 3920 mm), and
+  the firmware left the survey alone:
+  `already in Time Mode … - not restarting it`, and Time Mode in every report
+  from the first. NAV-STATUS went unanswered within its 500 ms both times
+  (`no fix status`); the survey status decided. After the first hour of an
+  11.5 h and a 23 h run: the filter's phase 1.33 and 1.43 ns rms, no holdover,
+  never the disturbance mode. The detector's own noise matches Jaroslaw's board
+  (2.08 ns against 2.22), but 1-2 % of its readings land 8-17 ns off, in the
+  raw voltage itself; the gate refused about 25 an hour, none on Jaroslaw's
+  board.
+- The receiver restart and the survey-in's limits, on a PC
+  (`tools/hosttests`): `gpsrestart_test` (150 checks) runs build 72's set-up
+  and `GR` against a simulated M8T that talks only at its own baud rate and,
+  after a `UBX-CFG-RST`, comes back as it keeps itself — at 9600 baud, all its
+  NMEA on, no survey, nothing the firmware wrote — and finds every setting
+  sent again, the survey started last with `SVT` and `SVA` as they then are,
+  the navBbrMask of each start, `vTaskDelay()` alone in the task and the
+  loop's averages flushed; a survey that goes by the limits it was started
+  with; a receiver without UBX set up again, not reset; and one that takes
+  only `CFG-TMODE` given the variance. `svlimits_test` (29 checks) reads
+  metres to the millimetre as `SVA` does; `holdover_test` (142 checks) holds
+  over through a restart and comes back on 10 s of clean reference;
+  `gnssglue_test` (123 checks) reads `MON-VER` from an M8T, an F9T and a 6T,
+  refuses one with a wrong checksum and still takes the frames after it, and
+  after a restart reads the receiver again, writes the settings again and asks
+  for `MON-VER` again; `setbak_test` (37 checks) the 428-byte record.
+  `tools/hostcheck` built all 20 configurations for the STM32, clean. Not yet
+  on a board.
+- Test mode and its review, on a PC (`tools/hosttests`): `testmode_test.py`
+  (136 checks, new; in `run.sh`) holds the refusal lists to every console
+  handler that saves, runs the refusal on 41 cases and `TEST` and `SP` as a
+  session — the flush asked for while test mode still holds, no step on the
+  test's averages, the code back to its last bit — and reads the gates in the
+  control task, the correction statistics, the displays, the holdover model
+  and the live store; it failed on each of eight deliberately broken versions.
+  `holdglue` 56/56: the model stops steering in a test, steers again after
+  `TEST OFF` in a holdover that goes on, and learns nothing for half an hour.
+  `tuner_help_test` 350/350; the tuner offscreen (the state label, the Help).
+  `tools/hostcheck` built all 20 configurations for the STM32, clean. The code
+  and the documents were reviewed by two independent agents, and every finding
+  was checked against the code before it was fixed. Not yet on a board.
+
+- A receiver that loses its settings, what it is, and the five rates, on a PC
+  (`tools/hosttests`): `gpsrestart_test` (513 checks; 150 before) now also
+  runs the GPS task's loop against the simulated receiver, which can restart
+  by itself — quiet for a moment, then back at the baud rate it keeps, its
+  survey's numbers frozen — and answers `MON-VER`. The 19.11 case is found
+  from the survey stopping and set up again without a reset; a restart after
+  the survey had finished, from the uptime, and surveyed again despite the old
+  `valid=1`; one back at 9600, 19200, 57600 or 115200, after 10 s of silence,
+  and found there; a second loss within 10 minutes and one during a
+  calibration wait; a `GR` asked meanwhile does it all; a receiver gone for
+  8 minutes is found again 10 minutes after. A NEO-M8N is sent no survey-in, a
+  u-blox 6 `CFG-TMODE` alone, an F9 `CFG-VALSET` alone, and a ZED-F9P is
+  tried. And the receiver is found at each of the five rates with `MON-VER`
+  read at it, one that sends only UBX by listening; one that comes up 3 s late
+  is not taken at 38400, and one that refuses the switch stays at 9600 with
+  nothing lost. 19 deliberately broken versions of the new code each failed
+  it, the old probe among them. `gnssglue_test` (157 checks) tells a restart
+  from NAV-STATUS's uptime on an M8T and an F9T, but not a `GR`, the wrap of
+  either clock, the tunnel or a change of systems, and reads `MON-VER` before
+  the scheduler without suspending the tasks; `ubxmon_test` (59) the uptime,
+  the generation from the hardware or protocol version and the kind from the
+  firmware; `svinboot_test` (36) the decision after a restart;
+  `tuner_gnss_test.py` (29) the report's new line, and the tuner, run
+  offscreen, followed a set-up from its first line to `GI`. `tools/uartsim` is
+  clean on all 25 pairs, NMEA and UBX, framing errors dropped and kept, and
+  `tools/hostcheck` built all 20 configurations for the STM32, clean. Not yet
+  on a board.
+---
+
 ## [v1.08] — released 2026-11-04 (build 71)
 
 Released as build 71: `GPSDO v1.08.71rt`. Fourteen builds since v1.07
@@ -6465,7 +7466,7 @@ memory.
   φ = τ, where V = 0.632·Vsat, is the same fractional height on every
   exponential detector regardless of Vsat. LC now recovers Vsat with a 1-D fit
   (linearise −ln(1 − V/Vsat) vs t, pick the lowest-residual Vsat) and anchors
-  there. The previous hard-coded 1.85 V only worked because Marek's and Dan
+  there. The previous hard-coded 1.85 V only worked because Jaroslaw's and Dan
   Wiering's detectors both happen to have Vsat ≈ 2.93 V; a detector with a
   different Vsat would have missed the band. LC is now self-adapting per board
   with no configuration, and `LTIC_ZERO_ANCHOR_V` is retired. Verified on
@@ -6560,7 +7561,7 @@ memory.
   calibrated the detector — `(V − zero_offset) × ns/V`, the same convention as
   the loop and the TFT row.
 - **LC anchor is now the measured ramp midpoint, not a fixed 1.85 V.** The
-  local-slope anchor was hard-coded to Marek's detector band; a build whose
+  local-slope anchor was hard-coded to Jaroslaw's detector band; a build whose
   ramp sweeps a different range (Dan's runs lower, ~1.3 V) missed the anchor
   window entirely and fell back to the coarse range/span average ("weak"
   result). The anchor is now `vlow + span/2` from the actual sweep, with the

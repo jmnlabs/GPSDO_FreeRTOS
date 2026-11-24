@@ -1,6 +1,6 @@
 /* ======================================================================
  * gpsdo_live_store.cpp  —  live-data persistence over the flash ring buffer
- * Part of GPSDO v1.08.65rt
+ * Part of GPSDO v1.09.72rt
  * See gpsdo_live_store.h for the design and payload layout.
  * ====================================================================== */
 
@@ -265,15 +265,25 @@ void live_store_tick(uint32_t now_ms)
         s_have_last  = true;
         s_force_save = false;
         s_wr_failed  = false;
-    } else {
+    } else if (!g_test_mode) {
         s_wr_failed  = true;
         s_wr_fail_ms = now_ms;
     }
+    /* Refused by test mode (build 72) - TEST ON came while ls_pack() waited
+     * for the code: not a failure of the flash. The save stays due and is
+     * made on the first tick after TEST OFF. */
 }
 
 void live_store_request_save(void)
 {
     s_force_save = true;
+}
+
+/* A save asked for and not yet made (build 72): TEST ON waits for it. Not
+ * while a failed write waits out LS_MIN_MS, nor without a ring. */
+bool live_store_save_pending(void)
+{
+    return s_force_save && !s_wr_failed && flash_ring_slot_count() != 0;
 }
 
 /* A code typed with SP, up or dp (build 65): not where the loop settled,

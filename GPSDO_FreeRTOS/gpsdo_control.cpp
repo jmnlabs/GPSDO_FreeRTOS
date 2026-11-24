@@ -1,7 +1,7 @@
 /**
  * gpsdo_control.cpp — vControlTask — OCXO control loop
  *
- * Part of GPSDO v1.08.68rt
+ * Part of GPSDO v1.09.72rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -27,6 +27,8 @@
 #include "gpsdo_settings_store.h"
 #include "gpsdo_algorithms.h"
 #include "gpsdo_span.h"
+#include "gpsdo_holdmodel.h"
+#include "gpsdo_gnss.h"
 #include <Arduino.h>
 #include <string.h>
 
@@ -41,8 +43,11 @@ int16_t g_time_offset_min = 120;
 bool   g_show_local_time = true;
 bool   g_report_paused  = false;
 bool   g_svin_enabled   = true;    /* true = run survey-in on timing module */
+uint32_t g_svin_min_s   = 0u;      /* SVT, 0 = GPSDO_SVIN_MIN_SECS (build 72)   */
+uint32_t g_svin_acc_mm  = 0u;      /* SVA, 0 = GPSDO_SVIN_ACC_LIMIT (build 72)  */
 
 volatile bool     g_calib_active    = false;
+volatile bool     g_test_mode       = false;   /* TEST (build 72): see gpsdo_state.h */
 /* Which calibration is running — the status line names the procedure instead
  * of a generic "CAL", since C, CT and LC take very different times and a user
  * watching a long countdown should know which one they started. */
@@ -669,8 +674,8 @@ static void do_calibrate_tune(void)
      * it to a power cut because nobody typed ES is a poor trade. Only the PID
      * group is written, so live loop tuning the operator may be experimenting
      * with elsewhere is left alone. */
-    if (settings_save_partial(SET_PID)) {
     health_reset();   /* the step after calibration is a jump, not a correction */
+    if (settings_save_partial(SET_PID)) {
         OUT_SERIAL.println("CT: done — coefficients auto-saved to flash ring.");
     } else {
         OUT_SERIAL.println("CT: done, but the auto-save FAILED — run 'ES PID' manually.");
@@ -1355,14 +1360,16 @@ void vControlTask(void *pvParameters)
     for (;;)
     {
         /* Calibration requested? */
-        if (xEventGroupGetBits(xSysEvents) & EVT_NEED_CALIBRATION)
+        /* Test mode (TEST, build 72) runs no calibration: they move the DAC
+         * and store what they find. One asked for waits for TEST OFF. */
+        if (!g_test_mode && (xEventGroupGetBits(xSysEvents) & EVT_NEED_CALIBRATION))
             do_calibration();
 
-        if (xEventGroupGetBits(xSysEvents) & EVT_NEED_TUNE)
+        if (!g_test_mode && (xEventGroupGetBits(xSysEvents) & EVT_NEED_TUNE))
             do_calibrate_tune();
 
 #ifdef GPSDO_LTIC
-        if (xEventGroupGetBits(xSysEvents) & EVT_NEED_LTIC_CAL)
+        if (!g_test_mode && (xEventGroupGetBits(xSysEvents) & EVT_NEED_LTIC_CAL))
             do_ltic_calibrate();
 #endif
 
@@ -1491,6 +1498,8 @@ void vControlTask(void *pvParameters)
             static bool     last_fix  = false;  /* the fix as last read                */
             static uint32_t rec_start = 0u;     /* first pulse of the returning run    */
             static uint32_t rec_last  = 0u;     /* its latest pulse; 0 = no run        */
+            static bool     ho_gi     = false;  /* engaged by a GI fault alone         */
+            static bool     ho_gr     = false;  /* engaged by a receiver restart (GR)  */
             if (xSemaphoreTake(xGpsMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
                 last_fix = gGps.pos_valid;
                 xSemaphoreGive(xGpsMutex);
@@ -1499,7 +1508,19 @@ void vControlTask(void *pvParameters)
             uint32_t now_ms = millis();
             uint32_t pps_ms = gUpPpsMs;
             bool pps_ok = pps_ms != 0u && (uint32_t)(now_ms - pps_ms) < REF_PPS_LOST_MS;
-            bool ref_ok = cur_fix && pps_ok;
+            /* A GNSS integrity fault the operator chose with GI (build 72,
+             * gpsdo_gnss.cpp) is a lost reference too: an open antenna, a
+             * critical jammer or a spoofer can leave the fix and the pulse
+             * looking perfectly healthy. It ends the way a loss does - a
+             * returning run of 10 s, here without the fault in it. */
+            const uint8_t gi = gnss_integrity_fault();
+            /* So is a restart of the receiver (GR, build 72), from the ask
+             * until it has been set up again: the pulse stops, and the first
+             * ones back come from a receiver still starting. The holdover
+             * ends as after a loss, on a returning run of 10 s that begins
+             * once the restart is over. */
+            const bool gr = gnss_restart_busy();
+            bool ref_ok = cur_fix && pps_ok && gi == 0u && !gr;
             bool have_flags = false, hold = false, auto_ho = false;
             if (xSemaphoreTake(xCtrlMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
                 hold    = gCtrl.holdover_mode;
@@ -1514,17 +1535,21 @@ void vControlTask(void *pvParameters)
                 if (prev_ref && !ref_ok) {
                     /* Reference just lost */
                     if (hold) {
-                        OUT_SERIAL.println(cur_fix
-                            ? "GPS 1PPS lost — manual holdover kept"
-                            : "GPS fix lost — manual holdover kept");
+                        OUT_SERIAL.println(!cur_fix ? "GPS fix lost — manual holdover kept"
+                                         : !pps_ok  ? "GPS 1PPS lost — manual holdover kept"
+                                         : gr       ? "GNSS receiver restart — manual holdover kept"
+                                                    : "GNSS integrity fault — manual holdover kept");
                         prev_ref = false;
                     } else if (xSemaphoreTake(xCtrlMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
                         gCtrl.holdover_mode = true;
                         gCtrl.holdover_auto = true;
                         xSemaphoreGive(xCtrlMutex);
-                        OUT_SERIAL.println(cur_fix
-                            ? "GPS 1PPS lost — auto-holdover engaged"
-                            : "GPS fix lost — auto-holdover engaged");
+                        OUT_SERIAL.println(!cur_fix ? "GPS fix lost — auto-holdover engaged"
+                                         : !pps_ok  ? "GPS 1PPS lost — auto-holdover engaged"
+                                         : gr       ? "GNSS receiver restart — auto-holdover engaged"
+                                                    : "GNSS integrity fault — auto-holdover engaged");
+                        ho_gr = cur_fix && pps_ok && gr;
+                        ho_gi = cur_fix && pps_ok && !gr;
                         prev_ref = false;
                     }
                 } else if (!prev_ref && ref_ok) {
@@ -1536,13 +1561,14 @@ void vControlTask(void *pvParameters)
                 }
             } else {
                 /* Automatic holdover: count the returning run, pulse by pulse. */
-                if (cur_fix && pps_ms != 0u && pps_ms != rec_last) {
+                if (!cur_fix || !pps_ok) { ho_gi = false; ho_gr = false; }  /* more than the fault went */
+                if (cur_fix && gi == 0u && !gr && pps_ms != 0u && pps_ms != rec_last) {
                     if (rec_last == 0u || (uint32_t)(pps_ms - rec_last) > REF_PPS_FRESH_MS)
                         rec_start = pps_ms;           /* a new run begins */
                     rec_last = pps_ms;
                 }
                 if (rec_last != 0u &&
-                    (!cur_fix || (uint32_t)(now_ms - rec_last) > REF_PPS_FRESH_MS)) {
+                    (!cur_fix || gi != 0u || gr || (uint32_t)(now_ms - rec_last) > REF_PPS_FRESH_MS)) {
                     rec_start = 0u; rec_last = 0u;    /* the run broke */
                 }
                 if (rec_last != 0u && (uint32_t)(rec_last - rec_start) >= REF_RECOVER_MS) {
@@ -1552,7 +1578,10 @@ void vControlTask(void *pvParameters)
                             gCtrl.holdover_auto = false;
                         }
                         xSemaphoreGive(xCtrlMutex);
-                        OUT_SERIAL.println("GPS fix recovered — auto-holdover disengaged");
+                        OUT_SERIAL.println(ho_gi ? "GNSS integrity fault gone — auto-holdover disengaged"
+                                         : ho_gr ? "GNSS receiver back after the restart — auto-holdover disengaged"
+                                                 : "GPS fix recovered — auto-holdover disengaged");
+                        ho_gi = false; ho_gr = false;
                         prev_ref  = true;
                         rec_start = 0u; rec_last = 0u;
                     }                                 /* busy: next tick, same run */
@@ -1589,7 +1618,9 @@ void vControlTask(void *pvParameters)
          * corrections and never under one. Polled whether or not the loop is
          * running this second: a move in holdover still has to keep the voltage
          * on the EFC pin where it was. */
-        span_poll();
+        /* Not in test mode (TEST, build 72): a jumper moved meanwhile is taken
+         * up at TEST OFF, from the code put back then. */
+        if (!g_test_mode) span_poll();
 
         /* ---- Frequency averaging ---- */
         {
@@ -1598,19 +1629,39 @@ void vControlTask(void *pvParameters)
             uint8_t  algo = 0;
             uint16_t old_pwm = 0;
             bool holdover = false;
+            bool test = false;         /* TEST: the loop off (build 72) */
+            bool have_ctrl = false;
 
-            if (xSemaphoreTake(xFreqMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
-                gpsdo_calc_averages(&gFreq);
-                adjust = gFreq.must_adjust && gFreq.full100;
-                pps    = gFreq.ppscount;
-                if (adjust) gFreq.must_adjust = false;
-                xSemaphoreGive(xFreqMutex);
-            }
+            /* THE CONTROL STATE FIRST, AND NO STEP WITHOUT IT (build 72). It
+             * used to be read after the step was claimed, and a pass that
+             * could not take the mutex went on with the initial values above:
+             * code 0, algorithm 0, no holdover. That is a change of algorithm
+             * to adjustVctlPWM() - a restart of the loop that was running -
+             * and on one second in 429 a code computed from zero. Now such a
+             * pass leaves must_adjust set, and the step is taken 200 ms
+             * later. */
             if (xSemaphoreTake(xCtrlMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
                 algo     = gCtrl.active_algo;
                 old_pwm  = gCtrl.pwm_output;
                 holdover = gCtrl.holdover_mode;
+                /* With the code, under the same lock, as TEST sets and clears
+                 * it: a step can then never start from a code TEST OFF has
+                 * just put back. */
+                test     = g_test_mode;
                 xSemaphoreGive(xCtrlMutex);
+                have_ctrl = true;
+            }
+            if (xSemaphoreTake(xFreqMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+                gpsdo_calc_averages(&gFreq);
+                /* Not while a flush waits for its pulse (build 72): the
+                 * averages are about to go - after TEST OFF they hold the
+                 * test's codes, after a calibration or a span move codes
+                 * that are no longer on the pin. */
+                adjust = have_ctrl && gFreq.must_adjust && gFreq.full100 &&
+                         !gFreq.flush_requested;
+                pps    = gFreq.ppscount;
+                if (adjust) gFreq.must_adjust = false;
+                xSemaphoreGive(xFreqMutex);
             }
 
             /* Do NOT run the discipline loop while an LTIC/OCXO calibration
@@ -1619,14 +1670,27 @@ void vControlTask(void *pvParameters)
              * the sweep and corrupts the slope/range (seen on air: running LC
              * under LA 10 gave rate ±1 ns/s and absurd range 1502/3518 ns).
              * g_calib_active is set for the whole LC/CT sequence. */
-            if (adjust && !holdover && !g_calib_active) {
+            if (adjust && !holdover && !test && !g_calib_active) {
                 uint16_t new_pwm = adjustVctlPWM(old_pwm, pps, algo);
-                if (g_vctl_fine_valid && gpsdo_dac_fine_available()) {
+                if (g_test_mode) {
+                    /* TEST ON came in while this step waited for the
+                     * frequency data (build 72). The CLI runs below this task,
+                     * so only a wait lets it in, and none comes between here
+                     * and the DAC: the code TEST keeps is the loop's last.
+                     * The step is dropped, and the trend it wrote goes back
+                     * to TEST. */
+                    if (xSemaphoreTake(xCtrlMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                        strncpy(gCtrl.trendstr, "TEST", sizeof(gCtrl.trendstr));
+                        gCtrl.trendstr[sizeof(gCtrl.trendstr) - 1] = '\0';
+                        xSemaphoreGive(xCtrlMutex);
+                    }
+                } else if (g_vctl_fine_valid && gpsdo_dac_fine_available()) {
                     /* FINE PATH. The algorithm computed a target below one
                      * 16-bit step, so write it whole rather than rounding it
                      * away. This is the only call site of the 21 that does —
                      * the sweeps, ramps, holdover steps and SP all state
-                     * whole-LSB intents and go on using write16().
+                     * whole-LSB intents and go on using write16(). (The
+                     * holdover model's writes, build 72, are the other one.)
                      *
                      * gCtrl.pwm_output is still the ROUNDED view, because it is
                      * what the displays, the telemetry line and the flash ring
@@ -1657,14 +1721,14 @@ void vControlTask(void *pvParameters)
                  * there between two steps starts the watch afresh instead of
                  * counting as the loop's. See health_watch_loop(). */
                 health_watch_loop(old_pwm, gpsdo_dac_last16(), algo);
-            } else if (holdover && algo == 9 && !g_calib_active) {
+            } else if (holdover && !test && algo == 9 && !g_calib_active) {
                 /* Thermally compensated holdover (algo 9): steer PWM from
                  * the learned tempco. Runs on this 5 Hz path because with
                  * the antenna gone there is no PPS to gate on; the function
                  * itself rate-limits to ~1 Hz and no-ops until a tempco has
                  * been learned. */
                 int16_t dp = nn_thermal_holdover_step();
-                if (dp != 0) {
+                if (dp != 0 && !g_test_mode) {         /* TEST ON meanwhile: as above */
                     int32_t np = (int32_t)old_pwm + dp;
                     if (np < 0) np = 0; if (np > 65535) np = 65535;
                     gpsdo_dac_write16((uint16_t)np);
@@ -1676,10 +1740,17 @@ void vControlTask(void *pvParameters)
             }
         }
 
+        /* ---- the holdover model (build 72) ----
+         * After the loop step, so that a block samples the code this pass left
+         * on the pin, and on this task, because in a holdover it is the model
+         * that writes the DAC. See gpsdo_holdmodel.cpp. */
+        hm_tick();
+
         vTaskDelay(pdMS_TO_TICKS(200));   /* re-check at 5 Hz */
 
         /* persist learned/calibration data to the flash ring with hysteresis
          * (no-op when the ring is disabled or nothing has changed enough) */
-        live_store_tick((uint32_t)millis());
+        if (!g_test_mode)                      /* TEST: nothing stored (build 72) */
+            live_store_tick((uint32_t)millis());
     }
 }

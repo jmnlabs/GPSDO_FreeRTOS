@@ -1,7 +1,7 @@
 /**
  * TM1637Display.h — TM1637 LED display driver — header
  *
- * Part of GPSDO v1.07.57rt
+ * Part of GPSDO v1.10.73rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -138,8 +138,8 @@ public:
   //!   bit3 = kropka/dwukropek po pozycji 4  (tylko 6 cyfr)
   //!
   //! Przykłady dla 6 cyfr:
-  //!   HH:MM:SS → dots = 0b00100100 (po pozycji 1 i 3)
-  //!   000.000  → dots = 0b00010000 (po pozycji 2)
+  //!   HH.MM.SS → dots = 0b01010000 (po pozycji 1 i 3)
+  //!   000.000  → dots = 0b00100000 (po pozycji 2)
   //!
   //! Przykłady dla 4 cyfr:
   //!   HH:MM    → dots = 0b01000000 (po pozycji 1)

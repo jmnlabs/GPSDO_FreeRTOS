@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_settings_store.cpp  —  persistent user settings via the flash ring
  *
- * Part of GPSDO v1.08.65rt
+ * Part of GPSDO v1.09.72rt
  *
  * See gpsdo_settings_store.h for the design. This module snapshots the runtime
  * settings globals into a flat SettingsBlock_t and stores it as a REC_SETTINGS
@@ -24,6 +24,8 @@
 #include "gpsdo_config.h"
 #include "gpsdo_ubx_timtp.h"      /* g_qerr_enable (SAW master switch) */
 #include "gpsdo_span.h"           /* the span record (PB14)            */
+#include "gpsdo_holdmodel.h"      /* HM settings (build 72)            */
+#include "gpsdo_gnss.h"           /* GI / GE / GC / CD / GNSS          */
 #include <math.h>
 #include <string.h>
 
@@ -90,6 +92,30 @@ static void put_span(SettingsBlock_t *s)
     s->span_null[1] = st.null[1];
 }
 
+/* Build 72's two groups. Each field is written as "set" (nonzero) from the
+ * runtime, so a record saved by this build always carries its own values. */
+static void put_hm(SettingsBlock_t *s)
+{
+    s->hm_mode    = (uint8_t)(g_hm_mode + 1u);
+    s->hm_xsrc    = (uint8_t)(g_hm_xsrc + 1u);
+    s->hm_flags   = (uint8_t)(0x01u | (g_hm_use_p ? 0x02u : 0u) | (g_hm_use_age ? 0x04u : 0u));
+    s->hm_tau_min = g_hm_tau_min;
+    s->hm_mem_h   = g_hm_mem_h;
+}
+
+static void put_gnss(SettingsBlock_t *s)
+{
+    s->gi_act      = (uint8_t)(0x80u | (g_gi_act & GI_ALL));
+    s->gnss_elev   = g_gnss_elev_set ? (uint8_t)(g_gnss_elev + 1) : 0u;
+    s->gnss_mincno = g_gnss_mincno;
+    s->gnss_sys    = g_gnss_sys;
+    s->tp_set      = g_tp_set ? 1u : 0u;
+    s->tp_cable_ns = g_tp_cable_ns;
+    s->tp_user_ns  = g_tp_user_ns;
+    s->svin_min_s  = g_svin_min_s;      /* 0 stays "not set": the build's limit */
+    s->svin_acc_mm = g_svin_acc_mm;
+}
+
 /* ---- snapshot: runtime -> SettingsBlock_t ---- */
 
 static void snapshot_full(SettingsBlock_t *s)
@@ -113,6 +139,8 @@ static void snapshot_full(SettingsBlock_t *s)
     s->a12_thr_tgt_s = g_mlacc_thr_tgt_s;
     s->a12_mode      = (uint8_t)(g_mlacc_mode + 1u);
     for (int i = 0; i < 11; i++) s->a12_lim[i] = g_mlacc_lim[i];
+    put_hm(s);
+    put_gnss(s);
     for (int n = 3; n <= 9; n++) {
         int i = n - 3;
         s->pid_kp[i] = (float)g_pid[n].Kp;
@@ -247,6 +275,35 @@ static void apply_full(const SettingsBlock_t *s)
         g_mlacc_mode = (uint8_t)(s->a12_mode - 1u);
     for (int i = 0; i < 11; i++)
         if (s->a12_lim[i] >= 1 && s->a12_lim[i] <= 500000) g_mlacc_lim[i] = s->a12_lim[i];
+
+    /* Build 72. Zero is an older record: the defaults stand. The ranges are
+     * the CLI's. */
+    if (s->hm_mode >= 1u && s->hm_mode <= 3u)           g_hm_mode = (uint8_t)(s->hm_mode - 1u);
+    if (s->hm_xsrc >= 1u && s->hm_xsrc <= 1u + HM_X_NONE) g_hm_xsrc = (uint8_t)(s->hm_xsrc - 1u);
+    if (s->hm_flags & 0x01u) {
+        g_hm_use_p   = (s->hm_flags & 0x02u) != 0u;
+        g_hm_use_age = (s->hm_flags & 0x04u) != 0u;
+    }
+    if (s->hm_tau_min >= 10u && s->hm_tau_min <= 720u)  g_hm_tau_min = s->hm_tau_min;
+    if (s->hm_mem_h >= 12u && s->hm_mem_h <= 240u)      g_hm_mem_h   = s->hm_mem_h;
+    if (s->gi_act & 0x80u)                              g_gi_act = (uint8_t)(s->gi_act & GI_ALL);
+    if (s->gnss_elev >= 1u && s->gnss_elev <= 61u) {
+        g_gnss_elev = (int8_t)(s->gnss_elev - 1u); g_gnss_elev_set = true;
+    }
+    if (s->gnss_mincno <= 50u)                          g_gnss_mincno = s->gnss_mincno;
+    if ((s->gnss_sys & ~GNSS_SYS_VALID) == 0u)   g_gnss_sys = s->gnss_sys;
+    if (s->tp_set == 1u && s->tp_cable_ns >= -20000 && s->tp_cable_ns <= 20000 &&
+        s->tp_user_ns >= -1000000 && s->tp_user_ns <= 1000000) {
+        g_tp_set = true; g_tp_cable_ns = s->tp_cable_ns; g_tp_user_ns = s->tp_user_ns;
+    }
+    /* SVT / SVA: 0 is a record that did not set them, or an older one - the
+     * build's limits, which is what 0 means at run time too. */
+    if (s->svin_min_s == 0u ||
+        (s->svin_min_s >= SVIN_MIN_S_LO && s->svin_min_s <= SVIN_MIN_S_HI))
+        g_svin_min_s = s->svin_min_s;
+    if (s->svin_acc_mm == 0u ||
+        (s->svin_acc_mm >= SVIN_ACC_MM_LO && s->svin_acc_mm <= SVIN_ACC_MM_HI))
+        g_svin_acc_mm = s->svin_acc_mm;
 
     /* PID[3..9] */
     for (int n = 3; n <= 9; n++) {
@@ -489,6 +546,20 @@ bool settings_save_partial(settings_partial_t which)
          * rewrite the PID block than `SP` should. */
         s.bl_pct    = g_tft_bl_pct;
         break;
+    case SET_ALGO_ALL:
+        /* `ES ALGO` (build 72): the algorithm group and algorithm 12's own
+         * block together, so that one command saves an algorithm's tuning
+         * whichever algorithm it is. The commands that auto-save (DV, AV, VS)
+         * still write SET_ALGO alone: an algorithm-12 limit being tried out
+         * must not be committed because one of them was set. The DAC path is
+         * not one of them: DAC <path> asks for ES ALGO. */
+        s.a12_gain      = g_mlacc_gain;
+        s.a12_run_level = g_mlacc_run_level;
+        s.a12_thr_src   = g_mlacc_thr_src;
+        s.a12_thr_tgt_s = g_mlacc_thr_tgt_s;
+        s.a12_mode      = (uint8_t)(g_mlacc_mode + 1u);
+        for (int i = 0; i < 11; i++) s.a12_lim[i] = g_mlacc_lim[i];
+        /* fall through */
     case SET_ALGO:
         s.pwm  = gCtrl.pwm_output;
         s.algo = gCtrl.active_algo;
@@ -520,6 +591,14 @@ bool settings_save_partial(settings_partial_t which)
         s.alt_off   = g_altitude_offset;
         break;
 
+    case SET_HM:
+        put_hm(&s);
+        break;
+
+    case SET_GNSS:
+        put_gnss(&s);
+        break;
+
     case SET_SPAN:
         /* One write for everything a move of the span jumper changes, so a
          * power cut cannot leave the span record saying REDUCED next to a PID
@@ -532,6 +611,34 @@ bool settings_save_partial(settings_partial_t which)
         break;
     }
 
+    const bool ok = flash_ring_write(REC_SETTINGS, (const uint8_t *)&s, sizeof(s));
+    save_unlock(l);
+    return ok;
+}
+
+uint16_t settings_export(uint8_t *buf, uint16_t max)
+{
+    if (max < sizeof(SettingsBlock_t)) return 0u;
+    memset(buf, 0, sizeof(SettingsBlock_t));
+    const bool l = save_lock();
+    const uint16_t n = flash_ring_read_newest(REC_SETTINGS, buf, sizeof(SettingsBlock_t));
+    save_unlock(l);
+    /* ver is the first byte of the block */
+    if (buf[0] != SETTINGS_VER || n < SETTINGS_V6_BYTES || n > sizeof(SettingsBlock_t))
+        return 0u;
+    return n;
+}
+
+bool settings_import(const uint8_t *buf, uint16_t n)
+{
+    if (n < SETTINGS_V6_BYTES || n > sizeof(SettingsBlock_t) || buf[0] != SETTINGS_VER)
+        return false;
+    /* Zeroed, then the record: what a shorter one does not carry reads as
+     * 0 = unset, as on recall. */
+    SettingsBlock_t s;
+    memset(&s, 0, sizeof(s));
+    memcpy(&s, buf, n);
+    const bool l = save_lock();
     const bool ok = flash_ring_write(REC_SETTINGS, (const uint8_t *)&s, sizeof(s));
     save_unlock(l);
     return ok;

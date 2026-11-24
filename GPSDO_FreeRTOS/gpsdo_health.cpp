@@ -2,7 +2,7 @@
  * gpsdo_health.cpp — correction statistics. See the header for what these
  * numbers mean and, more importantly, what they cannot mean.
  *
- * Part of GPSDO v1.08.67rt
+ * Part of GPSDO v1.09.72rt
  *
  * Exponentially weighted rather than buffered: four time constants cost four
  * multiply-adds per second and no memory, where a ring buffer covering an hour
@@ -159,6 +159,11 @@ static bool counting_now(void)
      * Those early writes are commands anyway, not corrections, so returning
      * false is both safe and correct. */
     if (xSysEvents == NULL) return false;
+
+    /* Test mode (TEST, build 72): the codes are the operator's - SP, up, dp
+     * and TEST OFF's restore - not the loop's corrections, whatever the lock
+     * verdict from before the test still says. */
+    if (g_test_mode) return false;
 
     EventBits_t ev = xEventGroupGetBits(xSysEvents);
     if (ev & (EVT_NEED_CALIBRATION | EVT_NEED_LTIC_CAL)) return false;

@@ -1,7 +1,7 @@
 /**
  * GPSDO_FreeRTOS.ino — Main entry point: hardware init, FreeRTOS start
  *
- * Part of GPSDO v1.08.59rt
+ * Part of GPSDO v1.09.72rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -148,6 +148,72 @@ static void print_reset_cause(void)
         OUT_SERIAL.println("  -> supply dipped: check the 3V3 rail under load");
 
     RCC->CSR |= RCC_CSR_RMVF;      /* clear, or the next boot reports this one */
+}
+
+/* ---- Flash check at boot (build 72) --------------------------------------
+ * Is the program in flash still the one that was uploaded? gpsdo_build.cpp
+ * says how it knows. When it is not - a flash fault, or something that wrote
+ * over part of the program - running it is a gamble: the firmware stops here,
+ * before it drives the DAC or anything else, and says so on the console every
+ * 15 s with the blue LED flickering. Typing RUN starts it anyway, which is the
+ * operator's call and not the firmware's. Before the scheduler, so millis(),
+ * delay() and the serial ports work as they do in the rest of setup(). */
+static void flash_check_or_stop(void)
+{
+    uint32_t now = 0, rec = 0;
+    const char *why = "";
+    switch (fw_flash_check(&now, &rec, &why)) {
+    case FW_CHECK_OK:
+        OUT_SERIAL.printf("Flash check: OK - image CRC32 %08lX, as recorded after the upload\r\n",
+                          (unsigned long)now);
+        return;
+    case FW_CHECK_RECORDED:
+        OUT_SERIAL.printf("Flash check: first boot after an upload - CRC32 %08lX recorded\r\n",
+                          (unsigned long)now);
+        return;
+    case FW_CHECK_NOT_DONE:
+        OUT_SERIAL.print("Flash check: not done - ");
+        OUT_SERIAL.println(why);
+        return;
+    case FW_CHECK_FAILED:
+        break;
+    }
+
+    pinMode(PIN_BLUE_LED, OUTPUT);
+    uint32_t said = 0;
+    bool     first = true;
+    char     in[3];
+    uint16_t n = 0;
+    for (;;) {
+        if (first || (uint32_t)(millis() - said) >= 15000UL) {
+            first = false;
+            said  = millis();
+            OUT_SERIAL.println("================================================");
+            OUT_SERIAL.println("FLASH CHECK FAILED - THE FIRMWARE HAS STOPPED");
+            OUT_SERIAL.println("The program in flash is not the one that was uploaded:");
+            OUT_SERIAL.printf("  image CRC32 now %08lX, recorded after the upload %08lX\r\n",
+                              (unsigned long)now, (unsigned long)rec);
+            OUT_SERIAL.println("Upload the firmware again. An upload leaves the settings");
+            OUT_SERIAL.println("in sector 7 as they are.");
+            OUT_SERIAL.println("To start this image anyway, at your own risk: type RUN and Enter.");
+            OUT_SERIAL.println("================================================");
+        }
+        digitalWrite(PIN_BLUE_LED, ((millis() / 125UL) & 1UL) ? HIGH : LOW);
+        while (OUT_SERIAL.available() > 0) {
+            const int c = OUT_SERIAL.read();
+            if (c == '\r' || c == '\n') {
+                if (n == 3 && (in[0] | 0x20) == 'r' && (in[1] | 0x20) == 'u' && (in[2] | 0x20) == 'n') {
+                    OUT_SERIAL.println("Flash check: RUN - starting a firmware that failed its flash check");
+                    return;
+                }
+                n = 0;
+            } else if (c >= 0) {
+                if (n < sizeof(in)) in[n] = (char)c;
+                if (n < 1000u) n++;
+            }
+        }
+        delay(5);
+    }
 }
 
 extern "C" void gpsdo_assert_diagnostic(const char *file, int line)
@@ -307,6 +373,7 @@ void setup()
     OUT_SERIAL.println("Type H = help  SW = stack diagnostics");
     OUT_SERIAL.println("================================================\r\n");
     print_reset_cause();
+    flash_check_or_stop();      /* build 72: stops here if the program has changed */
 
     /* ---- I2C ---- */
     Wire.begin();

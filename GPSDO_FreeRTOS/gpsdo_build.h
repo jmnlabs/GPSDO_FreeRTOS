@@ -1,7 +1,7 @@
 /*
  * gpsdo_build.h — which binary is actually running?
  *
- * Part of GPSDO v1.08.59rt
+ * Part of GPSDO v1.09.72rt
  *
  * WHY THIS EXISTS
  * ---------------
@@ -68,5 +68,39 @@ extern char g_fw_stamp[FW_STAMP_MAX];
  * — but as a constant rather than something filled in at boot, so it is
  * already right for whichever display or command reads it first. */
 extern const char g_fw_version[];
+
+/* FLASH CHECK AT BOOT (build 72): is the program in flash still the one that
+ * was uploaded?
+ *
+ * A CRC alone cannot say, because nothing in an Arduino build can write the
+ * expected value into the binary after it is linked. So the image carries one
+ * word for it, erased (0xFFFFFFFF) in the file that is uploaded. Every upload
+ * leaves that word erased again, whatever the tool: the sector it sits in is
+ * erased before the image is written, and a tool that compares before it
+ * writes finds that word different once it has been set. On the first boot
+ * after an upload the firmware writes the image's CRC into it; on every boot
+ * after that the CRC must come out the same. The CRC is computed with the
+ * word read as erased - as it is in the file - so writing the word does not
+ * change it: the banner prints the same number before and after.
+ *
+ * What it catches: any change to the program after its first boot - a flash
+ * fault, or anything that wrote over or erased part of it. What it cannot:
+ * an upload that was already bad (the uploading tool's own verify is for
+ * that), which is recorded as it is on its first boot.
+ *
+ * One consequence: once the word is set, the flash differs from the .bin
+ * file in those four bytes, so a programmer told to VERIFY against the file
+ * (without programming it again) reports one word that does not match. */
+typedef enum {
+    FW_CHECK_OK = 0,      /* the CRC is the one recorded after the upload    */
+    FW_CHECK_RECORDED,    /* first boot after an upload: recorded now        */
+    FW_CHECK_FAILED,      /* the CRC differs: the program has changed        */
+    FW_CHECK_NOT_DONE     /* could not be checked: *why says why             */
+} fw_check_t;
+
+/* Runs the check; on the first boot after an upload it writes the reference
+ * word (the only write this firmware makes outside sector 7, one word per
+ * upload). crc_now is the image's CRC, crc_recorded the word as recorded. */
+fw_check_t fw_flash_check(uint32_t *crc_now, uint32_t *crc_recorded, const char **why);
 
 #endif /* GPSDO_BUILD_H */

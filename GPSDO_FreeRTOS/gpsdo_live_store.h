@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_live_store.h  —  live-data persistence (LRN + LC + PWM) over the ring
  *
- * Part of GPSDO v1.08.65rt
+ * Part of GPSDO v1.09.72rt
  *
  * Sits between the volatile "live" values (learned drift/damping, LC
  * calibration, last PWM) and the wear-levelled flash ring buffer. It packs
@@ -74,6 +74,9 @@ void live_store_tick(uint32_t now_ms);
 /* Request an immediate save on the next tick (used after a successful LC
  * calibration). */
 void live_store_request_save(void);
+
+/* A requested save not yet made (build 72): TEST ON refuses until it is. */
+bool live_store_save_pending(void);
 
 /* A code typed with SP, up or dp: call from the CLI before the code moves
  * (build 65). The PWM criterion's 20 minutes of lock start again. */

@@ -51,13 +51,14 @@ import os
 import re
 import time
 import math
+import zlib
 
 # Tracks the firmware release it was built against. The tuner reads the board's
 # own version on connect and says so when the two disagree — an older tuner
 # against newer firmware silently mis-parses telemetry and writes commands the
 # board no longer understands, which is a confusing way to lose an evening.
 # Bump this whenever the firmware version changes, even if nothing here moved.
-TOOL_VERSION = "1.08"
+TOOL_VERSION = "1.10"
 from collections import deque, defaultdict
 from array import array
 from bisect import bisect_left
@@ -77,16 +78,17 @@ except ImportError:
     sys.exit(1)
 
 try:
-    from PySide6.QtCore import Qt, QThread, Signal, QTimer
+    from PySide6.QtCore import Qt, QThread, Signal, QTimer, QRect, QSize
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
         QGridLayout, QLabel, QLineEdit, QPushButton, QComboBox, QTextEdit,
         QDoubleSpinBox, QSpinBox, QTabWidget, QGroupBox, QSplitter, QCheckBox,
         QScrollArea,
-        QMessageBox,
+        QMessageBox, QFileDialog,
+        QLayout, QStackedWidget, QToolButton, QButtonGroup, QSizePolicy,
     )
     from PySide6.QtGui import (QFont, QPainter, QPen, QColor, QLinearGradient,
-                               QPalette)
+                               QPalette, QShortcut, QKeySequence, QDoubleValidator)
     import pyqtgraph as pg
 except ImportError:
     print("PySide6 / pyqtgraph not found — run: pip install pyqtgraph PySide6")
@@ -100,8 +102,14 @@ def theme_colours(widget):
     against a white background — #333 descriptions and a navy heading. Under the
     Windows 11 dark theme that put dark grey on near-black and the command
     reference was effectively invisible. Qt already knows which palette the OS
-    handed us, so ask it and pick accordingly rather than guessing."""
-    dark = widget.palette().color(QPalette.Window).lightness() < 128
+    handed us, so ask it and pick accordingly rather than guessing.
+
+    The application's palette, not the widget's (build 72): after a change of
+    theme a widget's own copy follows only with the next event, and the
+    colours are asked for at once."""
+    app = QApplication.instance()
+    pal = app.palette() if app is not None else widget.palette()
+    dark = pal.color(QPalette.Window).lightness() < 128
     if dark:
         return {"muted": "#9aa4b2",   # secondary text
                 "head":  "#7ab8ff",   # section headings
@@ -111,6 +119,152 @@ def theme_colours(widget):
             "head":  "#1a4d80",
             "verb":  "#8a2b2b",
             "desc":  "#333333"}
+
+
+# ------------------------------------------------------------------------------
+# Light and dark (build 72)
+# ------------------------------------------------------------------------------
+# Windows 11 gives the tuner a dark window by itself: Qt's windows11 style
+# follows the system's app mode. Windows 10 does not, although it has the same
+# setting (Settings - Personalisation - Colours - "Choose your default app
+# mode"): its style, windowsvista, draws Windows' own light controls whatever
+# the palette says. So the tuner has a Theme choice beside the plots:
+#
+#   Auto    the system's - and on Windows 10 too: when the system is dark and
+#           its own style cannot be, Fusion with a dark palette instead
+#   Light   light, whatever the system
+#   Dark    dark, whatever the system
+#
+# The system's own way is tried first (Qt 6.8 and later can be told the colour
+# scheme) and kept if it gives what was asked; only where it does not is the
+# style replaced, by Fusion, with a palette of the tuner's own. The choice is
+# remembered (QSettings: gpsdo_tuner.ini in the user's settings folder, under
+# jmnlabs). The plots stay as they always were - dark in both.
+THEMES = ("Auto", "Light", "Dark")
+
+
+def tuner_settings():
+    """Where the tuner keeps what it remembers between runs: an .ini file in
+    the user's settings folder (%APPDATA%\\jmnlabs on Windows), not the
+    registry and not the script's folder, which may not be writable."""
+    from PySide6.QtCore import QSettings
+    return QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
+                     "jmnlabs", "gpsdo_tuner")
+
+
+def windows_apps_dark():
+    """Windows' "default app mode": True dark, False light, None not known
+    (not Windows, or the value is missing)."""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            v, _ = winreg.QueryValueEx(k, "AppsUseLightTheme")
+            return int(v) == 0
+    except Exception:
+        return None
+
+
+def system_is_dark(app):
+    """Whether the desktop asks for dark: Qt's colour scheme (6.5 and later),
+    else Windows' app mode, else no."""
+    try:
+        cs = app.styleHints().colorScheme()
+        if cs == Qt.ColorScheme.Dark:
+            return True
+        if cs == Qt.ColorScheme.Light:
+            return False
+    except Exception:
+        pass
+    return bool(windows_apps_dark())
+
+
+def dark_palette():
+    """A dark palette for Fusion, in the greys Windows uses for its own."""
+    p = QPalette()
+    win, base, text = QColor(45, 45, 48), QColor(30, 30, 30), QColor(220, 220, 220)
+    dis = QColor(127, 127, 127)
+    for role, c in ((QPalette.ColorRole.Window, win), (QPalette.ColorRole.WindowText, text),
+                    (QPalette.ColorRole.Base, base), (QPalette.ColorRole.AlternateBase, win),
+                    (QPalette.ColorRole.ToolTipBase, QColor(60, 60, 64)),
+                    (QPalette.ColorRole.ToolTipText, text), (QPalette.ColorRole.Text, text),
+                    (QPalette.ColorRole.Button, QColor(53, 53, 57)),
+                    (QPalette.ColorRole.ButtonText, text),
+                    (QPalette.ColorRole.BrightText, QColor(255, 85, 85)),
+                    (QPalette.ColorRole.Link, QColor(110, 170, 255)),
+                    (QPalette.ColorRole.Highlight, QColor(38, 95, 150)),
+                    (QPalette.ColorRole.HighlightedText, QColor(255, 255, 255)),
+                    (QPalette.ColorRole.PlaceholderText, QColor(140, 140, 140)),
+                    (QPalette.ColorRole.Light, QColor(75, 75, 80)),
+                    (QPalette.ColorRole.Midlight, QColor(62, 62, 66)),
+                    (QPalette.ColorRole.Mid, QColor(85, 85, 90)),
+                    (QPalette.ColorRole.Dark, QColor(25, 25, 27)),
+                    (QPalette.ColorRole.Shadow, QColor(10, 10, 10))):
+        p.setColor(role, c)
+    for role in (QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText,
+                 QPalette.ColorRole.WindowText):
+        p.setColor(QPalette.ColorGroup.Disabled, role, dis)
+    return p
+
+
+class ThemeKeeper:
+    """Applies a theme to the application and remembers the native style, so
+    that Auto and Light can go back to it."""
+
+    def __init__(self, app):
+        self.app = app
+        st = app.style()
+        self.native = (st.name() if hasattr(st, "name") else st.objectName()) or "Fusion"
+        self.choice = "Auto"
+        self.dark = False
+
+    def apply(self, choice):
+        if choice not in THEMES:
+            choice = "Auto"
+        self.choice = choice
+        want = {"Dark": True, "Light": False}.get(choice)        # None: Auto
+        sh = self.app.styleHints()
+        if hasattr(sh, "setColorScheme"):                        # Qt 6.8 and later
+            try:
+                sh.setColorScheme({True: Qt.ColorScheme.Dark, False: Qt.ColorScheme.Light,
+                                   None: Qt.ColorScheme.Unknown}[want])
+            except Exception:
+                pass
+        if want is None:
+            want = system_is_dark(self.app)
+        # The system's own way first: its style, its palette. windowsvista -
+        # Windows 10's - draws Windows' light controls whatever the palette,
+        # so a dark palette under it would only make a mixed window.
+        self.app.setStyle(self.native)
+        self.app.setPalette(QPalette())
+        got = self.app.palette().color(QPalette.ColorRole.Window).lightness() < 128
+        cannot_dark = self.native.lower() in ("windowsvista", "windows")
+        if got != want or (want and cannot_dark):
+            # It cannot: Fusion, with the palette asked for.
+            self.app.setStyle("Fusion")
+            self.app.setPalette(dark_palette() if want else self.app.style().standardPalette())
+        self.dark = want
+        return want
+
+
+def set_dark_title_bar(widget, dark):
+    """The window's title bar to match, on Windows 10 (1809 on) and 11. Qt
+    darkens it by itself only when the system is dark; a Dark chosen here
+    needs the attribute set by hand. Cosmetic: any failure is ignored."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        hwnd = int(widget.winId())
+        val = ctypes.c_int(1 if dark else 0)
+        for attr in (20, 19):           # DWMWA_USE_IMMERSIVE_DARK_MODE, and its pre-20H1 number
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)) == 0:
+                break
+    except Exception:
+        pass
 
 
 # ------------------------------------------------------------------------------
@@ -309,7 +463,7 @@ LARS_FIELD_NAMES = {
 # Algorithm 12 (multi-level accumulator, after Alan Cashin) parameters:
 # verb -> (label, lo, hi, decimals). The per-level limit table (MLP/MLS) is
 # 22 values and is edited via CLI (ML lists it); only the scalar tuning is
-# exposed as spinboxes here. Saved by ES ALGO12. gain is board-specific.
+# exposed as spinboxes here. Saved by ES ALGO. gain is board-specific.
 MLACC_PARAMS = {
     "MG":  ("gain (LSB/ns)", 0.0, 10000.0, 3),
     "MR":  ("run level",     0.0,    10.0, 0),
@@ -326,6 +480,75 @@ MLACC_PARAMS = {
 # specification — and Alan describes the rest as arbitrary. They are exposed for
 # editing because they are the thing most likely to need changing per oscillator.
 MLACC_LEVEL_SECS = [2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
+
+# The LTIC family on one tab (build 72): the algorithm picked at the top, its
+# page below, as the PID tab picks among 3-9. Picking a page sends nothing;
+# Make active is LA.
+LTIC_FAMILY = ((10, "LTIC 3-stage"), (11, "LTIC-Lars"), (12, "LTIC-MLA-Alan"),
+               (13, "LTIC-Kalman"))
+
+# Algorithms 3-9 on the PID tab (build 72): the name the firmware gives each on
+# its Learn line, a few words from the manual's table (4.0, 4.2), and the
+# settings it takes. 8 runs on 6's and 7's gains and 9 on fixed weights, so
+# theirs are the integrator clamp and their own extras.
+PID_FAMILY = (
+    (3, "FLL-PID-man", "PID on the 100 s frequency average: a frequency-locked "
+        "loop, tuned by hand.", ("KP", "KI", "KD", "IL")),
+    (4, "PLL-PI-man", "PI on the phase, on a 10 s cycle: a phase-locked loop, "
+        "tuned by hand.", ("KP", "KI", "KD", "IL")),
+    (5, "PLL-PID-man", "As 4, with a tuning slot of its own.",
+        ("KP", "KI", "KD", "IL")),
+    (6, "FLL-PID-gen", "A frequency-locked PID with genetically derived tuning. "
+        "Algorithm 8 takes its gains as its FLL half.", ("KP", "KI", "KD", "IL")),
+    (7, "PLL-PID-gen", "The old workhorse PLL. Its Kp also keeps what CT measured, "
+        "and algorithm 8 takes its gains as its PLL half.", ("KP", "KI", "KD", "IL")),
+    (8, "hybrid-FLL-PLL", "A sigmoid blend of 6 (FLL) and 7 (PLL) by the size of "
+        "the error: BC is the error at which the two are mixed half and half, BS how "
+        "wide the change-over is. Its gains are 6's and 7's - set them there.",
+        ("IL", "BC", "BS")),
+    (9, "NN-MLP", "A small neural network with fixed weights, plus learned "
+        "temperature steering in holdover. NS caps the step it may take.",
+        ("IL", "NS")),
+)
+# The settings: verb -> (label, what it is, low, high, decimals, step, box key).
+# The box keys of the four gains are the names LP prints them under.
+PID_PARAMS = {
+    "KP": ("Kp", "proportional gain", 0.0, 100000.0, 4, 0.1, "Kp"),
+    "KI": ("Ki", "integral gain", 0.0, 100000.0, 6, 0.001, "Ki"),
+    "KD": ("Kd", "derivative gain", 0.0, 100000.0, 3, 0.1, "Kd"),
+    "IL": ("I-limit", "integrator clamp", 0.0, 100000.0, 1, 100.0, "IL"),
+    "BC": ("BC", "blend crossover, Hz", 0.0001, 0.9999, 4, 0.001, "BC"),
+    "BS": ("BS", "blend scale, Hz", 0.0001, 0.9999, 4, 0.001, "BS"),
+    "NS": ("NS", "largest step, LSB", 1.0, 10000.0, 1, 1.0, "NS"),
+}
+# Every algorithm's name, for "the board runs ..." on both tabs.
+ALGO_NAMES = dict([(0, "primitive"), (1, "forced-drift"), (2, "random-walk")]
+                  + [(n, name) for n, name, _d, _p in PID_FAMILY] + list(LTIC_FAMILY))
+
+# Algorithm 13's settings, which build 72 gives a page: verb, label, low, high,
+# decimals, step, unit, what 0 means (the filter's own), tooltip. KQ is typed,
+# not spun: its values run down to 1e-9. The board saves each as it is set, in
+# its own flash record - no ES.
+KALMAN_PARAMS = (
+    ("KR", "Measurement noise R", 0.0, 1000.0, 3, 0.1, "ns", "measured",
+     "KR - 0 = measured from the detector's own first differences (the\n"
+     "default, and what you want). Set it only to pin the filter for an\n"
+     "experiment."),
+    ("KQ", "Process noise Q", 0.0, 1.0, 0, 0.0, "(ns/s)²/s", "adapted",
+     "KQ - 0 = adapted from the innovations (the default). Typed, e.g. 2.5e-7."),
+    ("KT", "Estimator horizon", 10.0, 10000.0, 0, 10.0, "s", "",
+     "KT - how long the filter trusts its model of the oscillator; 100 s is\n"
+     "the default. Longer suits a quiet oscillator, not one that walks: judge\n"
+     "it by ADEV, a run at each value. A cold start acquires at 100 s whatever\n"
+     "KT says."),
+    ("KC", "Controller horizon", 0.0, 10000.0, 0, 5.0, "s", "auto (KT/3)",
+     "KC - how fast the estimated phase is nulled: 10..10000 s, or 0 = auto,\n"
+     "KT/3. Below ~15 s the phase gains little and the DAC moves much more."),
+    ("KF", "Disturbance horizon", 0.0, 250.0, 0, 1.0, "s", "off",
+     "KF - the horizon while a disturbance lasts: 10..250 s (16 by default),\n"
+     "or 0 = off. From the moment the phase is plainly out until it has been\n"
+     "home for two minutes."),
+)
 
 # Firmware prints each algo 12 scalar as "<field>=<value>" when queried with
 # no argument. Map that field name back to the verb so the readback lands in
@@ -448,27 +671,45 @@ class RingBuffer:
     the array in C and `count_since` is a binary search, because the timestamps
     are sorted by construction.
 
-    Only what this tool needs is implemented: append, len, logical indexing,
-    tail and clear. It is not a general deque replacement.
+    Only what this tool needs is implemented: append, pad, len, total, logical
+    indexing, tail and clear. It is not a general deque replacement.
+
+    `total` counts every sample ever appended, which len() does not: len()
+    stops at maxlen. Up to build 72 the plot code compared lengths to tell
+    whether a series already had the current second, and a week into a
+    session both lengths stopped at MAXPTS - from then on every new sample
+    looked like one already held, and the plots froze. It compares totals now.
     """
 
-    __slots__ = ("maxlen", "_a", "_start")
+    __slots__ = ("maxlen", "_a", "_start", "total")
 
     def __init__(self, maxlen):
         self.maxlen = int(maxlen)
         self._a = array("d")
         self._start = 0        # logical index 0 sits here once the ring is full
+        self.total = 0         # samples ever appended; len() stops at maxlen
 
     def append(self, v):
+        self.total += 1
         if len(self._a) < self.maxlen:
             self._a.append(float(v))
         else:
             self._a[self._start] = float(v)
             self._start = (self._start + 1) % self.maxlen
 
+    def pad(self, count, v):
+        """Append v count times. Past one ring's worth the rest would only
+        overwrite it again, so that much is written and the rest counted."""
+        count = int(count)
+        for _ in range(min(count, self.maxlen)):
+            self.append(v)
+        if count > self.maxlen:
+            self.total += count - self.maxlen
+
     def clear(self):
         self._a = array("d")
         self._start = 0
+        self.total = 0
 
     def __len__(self):
         return len(self._a)
@@ -526,10 +767,12 @@ class RingBuffer:
 # CSV columns, in the order they are written. This is not "everything the
 # firmware prints" - it is what every analysis of these logs has actually
 # needed, which is a shorter list. Vctl is left out because it is PWM through an
-# RC network and PWM is the exact number; the humidity, pressure and INA rails
-# are left out because across every capture so far they have never moved enough
-# to explain anything. Position is not here at all, so a CSV is redacted by
-# construction whatever the checkbox says.
+# RC network and PWM is the exact number; the humidity and the INA's volts are
+# left out because across every capture so far they have never moved enough to
+# explain anything. The pressure and the temperatures and current that the
+# holdover model can learn from are in since build 72, at the end. Position is
+# not here at all, so a CSV is redacted by construction whatever the checkbox
+# says.
 CSV_COLUMNS = [
     # USE utc AS THE TIME AXIS, not up_s. Measured over 75 055 telemetry
     # blocks: UTC advanced by exactly one second 75 054 times out of 75 054,
@@ -553,7 +796,52 @@ CSV_COLUMNS = [
     "est_ns",     # algorithm 12's phase ESTIMATE (ns); ph_ns is the reading
     "bmp_c",      # board sensor, nearest the OCXO
     "sat", "hdop",
+    # THE HOLDOVER MODEL'S INPUTS (build 72): the BMP280's pressure, which it
+    # always uses, and the three sensors HM X can take instead of the BMP280's
+    # temperature. Dan Wiering logged in RD to keep them (19.11), and the
+    # tuner cannot plot RD. Appended, so every column before keeps its place.
+    # A sensor that is not fitted prints zeros - the firmware never writes its
+    # values - so a reading that is all zeros goes in as an empty cell, and
+    # bmp_c with it.
+    "bmp_hpa",    # BMP280 pressure as printed (with your PO offset)
+    "aht_c",      # AHT10/AHT20 temperature
+    "ina_ma",     # INA219 current: on most boards the OCXO's supply, so the oven's heat loss
+    "lm75_c",     # LM75-family thermometer, printed only where one answers
 ]
+
+
+def _not_fitted(*found):
+    """True when every number a sensor printed is zero.
+
+    A sensor that did not answer at boot is printed all the same, from values
+    the firmware never writes: BMP:0.0C 0.0hPa, AHT:0.0C 0.0%rH, INA:0.00V
+    0mA. No working sensor reads all zeros - no air is at 0.0 hPa or 0.0 %rH
+    - so that is "not fitted", and the cell stays empty. Takes regex matches;
+    None ones are skipped, so with nothing matched it says False and the
+    caller writes nothing anyway. Anything that is not a number is not a
+    zero either: the cell is written as printed, and the line handler, which
+    this runs inside, never sees an exception from it."""
+    try:
+        vals = [float(v) for m in found if m for v in m.groups()]
+    except ValueError:
+        return False
+    return bool(vals) and all(v == 0.0 for v in vals)
+
+
+# THE TAB-DELIMITED REPORT (RD). One line a second with its fields between
+# tabs: line number, date and time, uptime, counts, frequency averages, then
+# satellites, HDOP, PWM and the sensors. Neither the plots nor the CSV read it:
+# both are fed by the human-readable report (RH). The firmware switches with RD
+# and RH, at run time and unsaved, so a board in RD looks connected - a line
+# every second - and draws nothing. Recognised here only so the tuner can say
+# so (Dan Wiering, 19.11: empty plots, no word why).
+_RD_WHEN = re.compile(r"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2}$")
+
+
+def is_tab_report(line):
+    """True for one line of the firmware's tab-delimited report."""
+    f = line.rstrip("\r\n").split("\t")
+    return len(f) >= 20 and f[0].strip().isdigit() and bool(_RD_WHEN.match(f[1].strip()))
 
 
 class CsvRowBuilder:
@@ -634,8 +922,20 @@ class CsvRowBuilder:
                 got.setdefault("_learn", "1")
             return got
         if line.startswith("BMP:"):
-            m = re.search(r"BMP:\s*(-?[\d.]+)C", line)
-            if m: got["bmp_c"] = m.group(1)
+            t = re.search(r"BMP:\s*(-?[\d.]+)C", line)
+            p = re.search(r"(-?[\d.]+)hPa", line)
+            if not _not_fitted(t, p):
+                if t: got["bmp_c"] = t.group(1)
+                if p: got["bmp_hpa"] = p.group(1)
+            m = re.search(r"AHT:\s*(-?[\d.]+)C\s+(-?[\d.]+)%rH", line)
+            if m and not _not_fitted(m):
+                got["aht_c"] = m.group(1)
+            m = re.search(r"INA:\s*(-?[\d.]+)V\s+(-?[\d.]+)mA", line)
+            if m and not _not_fitted(m):
+                got["ina_ma"] = m.group(2)
+            # "LM75:---" once it has stopped answering: no digits, no cell.
+            m = re.search(r"LM75:\s*(-?[\d.]+)C", line)
+            if m: got["lm75_c"] = m.group(1)
             m = re.search(r"Vphase:\s*([\d.]+)V", line)
             if m: got["vphase_v"] = m.group(1)
             m = re.search(r"dph:\s*(-?[\d.]+)ns", line)
@@ -728,6 +1028,8 @@ class TelemetryParser:
         # any loop, firmware build 65 on: the code went from one end of the
         # DAC to the other with no lock between (the console says LOOP:)
         "RAILS":    "rail to rail with no lock - diverging, see the LOOP: line",
+        # firmware build 72 on: TEST ON - the loop off, the DAC by hand
+        "TEST":     "test mode - the loop is off, TEST OFF ends it",
         # algorithms 0-9
         "hit":      "on target",
         "HYB":      "hybrid FLL+PLL blend",
@@ -794,21 +1096,29 @@ class TelemetryParser:
     def parse_ll(self, text):
         """Parse an LL read-back block into {stage: {Kp,Ki,Kd,IL}, cal:{...}}.
 
-        The firmware prints LL with one field per line — the ACQ/DPLL/LOCK label
-        appears with its Kp on one line, then Ki, Kd, IL each follow on their own
-        lines. So this scans line by line, tracking which stage the Kp most
-        recently named, and files the following Ki/Kd/IL under it. It also picks
-        up the cal fields (LNV/LZO/LRN/...) wherever they land.
+        From build 72 each stage is one line: "ACQ:  Kp=.. Ki=.. Kd=.. IL=..".
+        Up to build 71 the firmware ended a line after every number, so the
+        stage label came with its Kp alone and Ki, Kd, IL followed on lines of
+        their own. Both are read: the rest of the stage line first, then the
+        lines after it until IL has been seen. The cal fields (LNV/LZO/LRN/...)
+        are picked up wherever they land.
         """
         out = {"ACQ": {}, "DPLL": {}, "LOCK": {}, "cal": {}}
         current = None
         for raw in text.splitlines():
             line = raw.strip()
             # a stage line names the stage and carries its Kp
-            m = re.match(r"(ACQ|DPLL|LOCK):\s*Kp=([-+]?[\d.]+)", line, re.IGNORECASE)
+            m = re.match(r"(ACQ|DPLL|LOCK):\s*Kp=([-+]?[\d.]+)(.*)", line, re.IGNORECASE)
             if m:
                 current = m.group(1).upper()
                 out[current]["Kp"] = float(m.group(2))
+                for k in ("Ki", "Kd", "IL"):          # the same line (build 72 on)
+                    mm = re.search(r"(?<![A-Za-z])" + k + r"=([-+]?[\d.]+)",
+                                   m.group(3), re.IGNORECASE)
+                    if mm:
+                        out[current][k] = float(mm.group(1))
+                if "IL" in out[current]:
+                    current = None
                 continue
             # Ki/Kd/IL on their own lines belong to the current stage
             if current:
@@ -853,6 +1163,454 @@ class TelemetryParser:
 
 
 # ------------------------------------------------------------------------------
+# Tabs in rows (build 72)
+# ------------------------------------------------------------------------------
+# The control pane is the narrow two fifths of the window, and a QTabWidget
+# keeps its tabs on one line: past the pane's width they scroll sideways behind
+# two small arrows, and with the GNSS tab there were eight of them. Here they
+# wrap onto as many rows as the width needs, as in a Windows dialog with many
+# pages, each row stretched to the full width. Unlike Windows the rows keep
+# their places when a tab is chosen - Windows moves the chosen row down to the
+# page, and the tab the mouse was going for moves away under it. The page
+# itself is a QStackedWidget; TabRows answers the few QTabWidget calls the
+# tuner makes, and Ctrl+Tab / Ctrl+Shift+Tab step through the pages as before.
+class FlowRows(QLayout):
+    """Items in rows that wrap at the width, every row stretched to fill it."""
+
+    def __init__(self, parent=None, hspace=3, vspace=3):
+        super().__init__(parent)
+        self._items = []
+        self._h, self._v = hspace, vspace
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._place(QRect(0, 0, width, 0), False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._place(rect, True)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        s = QSize()
+        for it in self._items:
+            s = s.expandedTo(it.minimumSize())
+        m = self.contentsMargins()
+        return s + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def rows(self, width):
+        """The items, row by row, for a width."""
+        rows, row, used = [], [], 0
+        for it in self._items:
+            w = it.sizeHint().width()
+            if row and used + self._h + w > width:
+                rows.append(row)
+                row, used = [], 0
+            used += (self._h if row else 0) + w
+            row.append(it)
+        if row:
+            rows.append(row)
+        return rows
+
+    def _place(self, rect, apply):
+        m = self.contentsMargins()
+        r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        y = r.y()
+        rows = self.rows(r.width())
+        for row in rows:
+            hints = [it.sizeHint() for it in row]
+            h = max(s.height() for s in hints)
+            if apply:
+                spare = r.width() - sum(s.width() for s in hints) - self._h * (len(row) - 1)
+                x = r.x()
+                for k, (it, s) in enumerate(zip(row, hints)):
+                    extra = max(0, spare // len(row) + (1 if k < spare % len(row) else 0))
+                    it.setGeometry(QRect(x, y, s.width() + extra, h))
+                    x += s.width() + extra + self._h
+            y += h + self._v
+        if rows:
+            y -= self._v
+        return y - rect.y() + m.bottom()
+
+
+class TabRows(QWidget):
+    """Pages chosen with tabs that wrap onto rows (see above)."""
+    currentChanged = Signal(int)
+
+    STYLE = ("QWidget#tabrows { border-bottom: 1px solid palette(mid); }"
+             "QToolButton#tabrow { border: 1px solid palette(mid); border-radius: 3px;"
+             " padding: 3px 7px; background: palette(button); color: palette(button-text); }"
+             "QToolButton#tabrow:hover:!checked { background: palette(midlight); }"
+             "QToolButton#tabrow:checked { background: palette(highlight);"
+             " color: palette(highlighted-text); border-color: palette(highlight);"
+             " font-weight: bold; }")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+        self._bar = QWidget()
+        self._bar.setObjectName("tabrows")
+        self._bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._flow = FlowRows(self._bar)
+        self._flow.setContentsMargins(0, 0, 0, 4)
+        self._stack = QStackedWidget()
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self._group.idClicked.connect(self.setCurrentIndex)
+        self._buttons = []
+        v.addWidget(self._bar)
+        v.addWidget(self._stack, 1)
+        for seq, step in (("Ctrl+Tab", 1), ("Ctrl+Shift+Tab", -1)):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            sc.activated.connect(lambda s=step: self.setCurrentIndex(
+                (self.currentIndex() + s) % max(1, self.count())))
+        self.restyle()
+
+    def restyle(self):
+        """Set again after a palette change, so palette() is read afresh."""
+        self._bar.setStyleSheet("")
+        self._bar.setStyleSheet(self.STYLE)
+
+    def addTab(self, widget, label):
+        i = len(self._buttons)
+        b = QToolButton()
+        b.setObjectName("tabrow")
+        b.setText(label)
+        b.setCheckable(True)
+        b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        b.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._group.addButton(b, i)
+        self._flow.addWidget(b)
+        self._buttons.append(b)
+        self._stack.addWidget(widget)
+        if i == 0:
+            b.setChecked(True)
+        return i
+
+    def count(self):
+        return len(self._buttons)
+
+    def currentIndex(self):
+        return self._stack.currentIndex()
+
+    def currentWidget(self):
+        return self._stack.currentWidget()
+
+    def widget(self, i):
+        return self._stack.widget(i)
+
+    def indexOf(self, w):
+        return self._stack.indexOf(w)
+
+    def tabText(self, i):
+        return self._buttons[i].text()
+
+    def setTabText(self, i, text):
+        self._buttons[i].setText(text)
+        self._flow.invalidate()
+
+    def setTabToolTip(self, i, tip):
+        self._buttons[i].setToolTip(tip)
+
+    def rowCount(self):
+        """How many rows the tabs take at the bar's width now."""
+        return len(self._flow.rows(self._bar.width()))
+
+    def setCurrentIndex(self, i):
+        if not 0 <= i < len(self._buttons):
+            return
+        self._buttons[i].setChecked(True)
+        if self._stack.currentIndex() != i:
+            self._stack.setCurrentIndex(i)
+            self.currentChanged.emit(i)
+
+
+# ------------------------------------------------------------------------------
+# The Calibration tab's reading of the span report (build 72)
+# ------------------------------------------------------------------------------
+# SPAN prints it, and so does the DAC report (span_report() in gpsdo_span.cpp):
+# which position the EFC span jumper is in, and what CT measured in each.
+#
+#     span: FULL (PB14 high)
+#           FULL    K 1.23456 mHz/LSB = 810 LSB/Hz, null 32768
+#           REDUCED not calibrated - type CT to measure it
+#           ratio 3.46x, pair FULL 32768 = REDUCED 33012
+#
+# K is how far one LSB of the 16-bit code moves the frequency in that
+# position, and the null the code CT found 10 MHz at there, renewed by every
+# code pair measured since; the ratio and the pair come once both positions
+# have a K. A board built without GPSDO_SPAN_SENSE has one calibration and
+# says so in the first line alone. The numbers are kept as the board prints
+# them, as text: they are shown, never computed with. span_report_parse()
+# passes over every line that is not the report's, so the lines of a window
+# can be handed to it as they came - a telemetry block among them. None of
+# the three functions knows Qt; tools/hosttests/tuner_span_test.py runs them
+# on lines made from the firmware's own formats.
+SPAN_POSITIONS = ("FULL", "REDUCED")
+_SPAN_HEAD = re.compile(r"\s*span: (?:(FULL|REDUCED) \(PB14 (high|low)\)|(sensing not compiled.*?))\s*$")
+_SPAN_K = re.compile(r"\s+(FULL|REDUCED)\s+K (\S+) mHz/LSB = (\S+) LSB/Hz(?:, null (\d+))?\s*$")
+_SPAN_NOCAL = re.compile(r"\s+(FULL|REDUCED)\s+not calibrated(?: - (.+?))?\s*$")
+_SPAN_RATIO = re.compile(r"\s+ratio (\S+)x, (?:pair FULL (\d+) = REDUCED (\d+)|(.+?))\s*$")
+
+
+def span_line_kind(line):
+    """The line's part in the span report: "head" for its first line, "body"
+    for one of the lines under it, None for any other line."""
+    if _SPAN_HEAD.match(line):
+        return "head"
+    if _SPAN_K.match(line) or _SPAN_NOCAL.match(line) or _SPAN_RATIO.match(line):
+        return "body"
+    return None
+
+
+def span_report_parse(lines):
+    """The span report as a dict, {} without its first line. "sense" is False
+    when the board is built without span sensing, with "note", its words;
+    else "active" (FULL or REDUCED) and "pin" (high or low). Per position a
+    dict: "k" (mHz/LSB), "lsb_hz" and "null" (None when it has none) once CT
+    has measured it, else "status" ("not calibrated - ..."). "ratio" once both
+    have a K, with "pair" (FULL's code, REDUCED's) or "pair_note"."""
+    r = {}
+    for line in lines:
+        s = line.rstrip()
+        m = _SPAN_HEAD.match(s)
+        if m:
+            if m.group(3):
+                r = {"sense": False, "note": m.group(3)}
+            else:
+                r = {"sense": True, "active": m.group(1), "pin": m.group(2)}
+            continue
+        if not r:
+            continue
+        m = _SPAN_K.match(s)
+        if m:
+            r[m.group(1)] = {"k": m.group(2), "lsb_hz": m.group(3), "null": m.group(4)}
+            continue
+        m = _SPAN_NOCAL.match(s)
+        if m:
+            r[m.group(1)] = {"status": "not calibrated" + (" - " + m.group(2) if m.group(2) else "")}
+            continue
+        m = _SPAN_RATIO.match(s)
+        if m:
+            r["ratio"] = m.group(1)
+            if m.group(2):
+                r["pair"] = (m.group(2), m.group(3))
+            else:
+                r["pair_note"] = m.group(4)
+    return r
+
+
+def span_reread_wanted(line):
+    """True after a line that changes what SPAN would say: one of the span
+    module's messages - a move of the jumper, a CT a position asked for, a
+    code pair measured, SPAN CLR's answer - or the end of a CT, which measures
+    the position the jumper is in."""
+    s = line.strip()
+    return s.startswith("SPAN:") or s.startswith("CT: done")
+
+
+# ------------------------------------------------------------------------------
+# The GNSS tab's reading of the receiver report (build 72)
+# ------------------------------------------------------------------------------
+# GI - and GE, GC, CD, GNSS, SV, SVT and SVA without an argument - print the
+# receiver report (gpsdo_gnss.cpp and gpsdo_gps.cpp):
+#
+#   GNSS integrity: receiver u-blox 6/7/8 (CFG-NAV5/TP5)
+#     receiver LEA-M8T-0, firmware TIM 1.10, protocol 22.00
+#     software ROM CORE 3.01 (107888), hardware 00080000 (MON-VER)
+#     antenna OK (powered), jamming ok (indicator 12/255), noise 87, AGC 2861/8191
+#     from MON-HW, 3 s ago
+#     spoofing: none indicated
+#     faults now: none
+#     start a holdover on (GI): nothing - report only
+#     masks (GE/GC): elevation 10 deg, C/N0 floor receiver's own
+#       the receiver now: elevation 10 deg, C/N0 floor 6 dBHz
+#     delays (CD): receiver's own
+#       the receiver now: cable 50 ns, user 0 ns
+#     systems (GNSS): GPS+GAL+QZSS
+#       the receiver now: GPS+GAL+QZSS
+#   GNSS survey-in (SV): on
+#     limits: SVT 300 s (build default), SVA 5.000 m (build default)
+#     now: surveying, 123 s, 7.210 m
+#   GNSS restart (GR): none since boot
+#     set up again (lost settings): last 3 min ago, its survey-in had stopped, took 21 s; 1 since boot
+#
+# gnss_report_parse() turns those lines into what the board holds - each of the
+# operator's settings as the command that would set it - and what the receiver
+# says of itself; gnss_commands() turns the tab's controls into the same
+# commands, so that Send sends only what differs. Neither knows Qt, and
+# tools/hosttests/tuner_gnss_test.py runs both. The report carries no position
+# and none is looked for.
+GNSS_SYS_ORDER = ("GPS", "GAL", "GLO", "BDS", "QZSS", "SBAS")
+GNSS_CMD_ORDER = ("GNSS", "GE", "GC", "CD", "GI", "SV", "SVT", "SVA")
+
+
+def gnss_report_parse(lines):
+    """(settings, facts) from the lines of a receiver report."""
+    st, fx = {}, {}
+    for raw in lines:
+        s = raw.strip()
+        m = re.match(r"GNSS integrity: receiver (.+)$", s)
+        if m:
+            fx["generation"] = m.group(1)
+            continue
+        if s.startswith("GNSS integrity: the receiver has taken no UBX"):
+            fx["generation"] = "has taken no UBX command (a clone, or no answer)"
+            continue
+        if s.startswith("receiver identity:"):
+            fx["module"] = s.split(":", 1)[1].strip()
+            continue
+        m = re.match(r"receiver (.+)$", s)
+        if m:
+            fx["module"] = m.group(1)
+            continue
+        m = re.match(r"software (.+) \(MON-VER\)$", s)
+        if m:
+            fx["software"] = m.group(1)
+            continue
+        m = re.match(r"antenna (\S+)( \(powered\))?, jamming (\S+(?: monitor)?) "
+                     r"\(indicator (\d+)/255\), noise (\d+), AGC (\d+)/8191$", s)
+        if m:
+            fx["antenna"] = m.group(1) + (" (powered)" if m.group(2) else "")
+            fx["jamming"] = f"{m.group(3)}, indicator {m.group(4)}/255"
+            fx["rf"] = f"noise {m.group(5)}, AGC {m.group(6)}/8191"
+            continue
+        if s.startswith("antenna / jamming:"):
+            fx["antenna"] = "no answer yet"
+            continue
+        m = re.match(r"from (MON-HW|MON-RF), (\d+) s ago", s)
+        if m:
+            fx["rf_age"] = f"{m.group(1)}, {m.group(2)} s ago"
+            continue
+        m = re.match(r"spoofing: (.+)$", s)
+        if m:
+            fx["spoofing"] = m.group(1)
+            continue
+        m = re.match(r"faults now: (.*)$", s)
+        if m:
+            fx["faults"] = m.group(1).strip() or "none"
+            continue
+        m = re.match(r"start a holdover on \(GI\): (.*)$", s)
+        if m:
+            words = [x for x in ("ANT", "JAM", "SPOOF") if x in m.group(1).split()]
+            st["GI"] = "GI " + (" ".join(words) if words else "0")
+            continue
+        m = re.match(r"masks \(GE/GC\): elevation (.+?), C/N0 floor (.+)$", s)
+        if m:
+            me = re.match(r"(-?\d+) deg$", m.group(1))
+            mc = re.match(r"(\d+) dBHz$", m.group(2))
+            st["GE"] = f"GE {me.group(1)}" if me else "GE OFF"
+            st["GC"] = f"GC {mc.group(1)}" if mc else "GC OFF"
+            continue
+        m = re.match(r"the receiver now: elevation (.+), C/N0 floor (.+)$", s)
+        if m:
+            fx["masks_now"] = f"elevation {m.group(1)}, C/N0 floor {m.group(2)}"
+            continue
+        m = re.match(r"delays \(CD\): cable (-?\d+) ns, user (-?\d+) ns$", s)
+        if m:
+            st["CD"] = f"CD {m.group(1)} {m.group(2)}"
+            continue
+        if s == "delays (CD): receiver's own":
+            st["CD"] = "CD OFF"
+            continue
+        m = re.match(r"the receiver now: cable (-?\d+) ns, user (-?\d+) ns$", s)
+        if m:
+            fx["delays_now"] = f"cable {m.group(1)} ns, user {m.group(2)} ns"
+            continue
+        m = re.match(r"systems \(GNSS\): (.+)$", s)
+        if m:
+            v = m.group(1)
+            st["GNSS"] = ("GNSS OFF" if v == "receiver's own" else
+                          "GNSS " + ",".join(x for x in GNSS_SYS_ORDER if x in v.split("+")))
+            continue
+        m = re.match(r"the receiver now: ([A-Z+]+|none)$", s)
+        if m:
+            fx["systems_now"] = m.group(1)
+            continue
+        m = re.match(r"GNSS survey-in \(SV\): (on|off)", s)
+        if m:
+            st["SV"] = "SV 1" if m.group(1) == "on" else "SV 0"
+            continue
+        if s.startswith("GNSS survey-in: not in this build"):
+            fx["survey"] = "not in this build (GPSDO_GPS_TIMING)"
+            fx["no_timing"] = "1"
+            continue
+        m = re.match(r"limits: SVT (\d+) s( \(build default\))?, "
+                     r"SVA (\d+\.\d{3}) m( \(build default\))?$", s)
+        if m:
+            st["SVT"] = "SVT DEF" if m.group(2) else f"SVT {m.group(1)}"
+            st["SVA"] = "SVA DEF" if m.group(4) else f"SVA {m.group(3)}"
+            fx["limits"] = f"{m.group(1)} s, {m.group(3)} m"
+            continue
+        m = re.match(r"now: (.+)$", s)
+        if m:
+            fx["survey"] = m.group(1)
+            continue
+        m = re.match(r"this survey runs to (.+?) - ", s)
+        if m:
+            fx["survey_limits"] = m.group(1)
+            continue
+        m = re.match(r"GNSS restart \(GR\): (.+)$", s)
+        if m:
+            fx["restart"] = m.group(1)
+            continue
+        # a module that lost its settings by itself, set up again (build 72)
+        m = re.match(r"set up again \(lost settings\): (.+)$", s)
+        if m:                                    # the last one, and one waiting
+            fx["resetup"] = (fx["resetup"] + "\n" if fx.get("resetup") else "") + m.group(1)
+            continue
+    return st, fx
+
+
+def gnss_commands(c):
+    """The commands for what the tab's controls hold, by name (GNSS_CMD_ORDER).
+    c: sys_own, sys (names), elev_own, elev, cno_own, cno, cd_own, cable, user,
+    gi (names), timing, sv, svt_def, svt, sva_def, sva (metres)."""
+    out = {
+        "GNSS": "GNSS OFF" if c["sys_own"] else
+                "GNSS " + ",".join(x for x in GNSS_SYS_ORDER if x == "GPS" or x in c["sys"]),
+        "GE": "GE OFF" if c["elev_own"] else f"GE {int(c['elev'])}",
+        "GC": "GC OFF" if c["cno_own"] else f"GC {int(c['cno'])}",
+        "CD": "CD OFF" if c["cd_own"] else f"CD {int(c['cable'])} {int(c['user'])}",
+        "GI": "GI " + (" ".join(x for x in ("ANT", "JAM", "SPOOF") if x in c["gi"]) or "0"),
+    }
+    if c.get("timing", True):
+        out["SV"] = "SV 1" if c["sv"] else "SV 0"
+        out["SVT"] = "SVT DEF" if c["svt_def"] else f"SVT {int(c['svt'])}"
+        out["SVA"] = "SVA DEF" if c["sva_def"] else f"SVA {float(c['sva']):.3f}"
+    return out
+
+
+def gnss_changes(board, cmds):
+    """The commands in cmds that the board does not hold already, in order.
+    With nothing read from the board, all of them."""
+    return [cmds[k] for k in GNSS_CMD_ORDER if k in cmds and board.get(k) != cmds[k]]
+
+
+# ------------------------------------------------------------------------------
 # Serial worker thread
 # ------------------------------------------------------------------------------
 # A background QThread owns the serial port: it reads lines and emits them, and
@@ -862,6 +1620,17 @@ class TelemetryParser:
 class SerialWorker(QThread):
     line_received = Signal(str)
     connection_changed = Signal(bool, str)
+
+    # Commands go to the board one at a time, TX_GAP_S apart (build 72).
+    # The firmware reads its console a character at a time, answers each
+    # command before it reads the next one, and holds its answers back for
+    # the 150 ms before every PPS edge. A series written in one go - Read all
+    # on the algo 12 tab is 15 commands, Send limits 11 - waits meanwhile in
+    # the board's receive buffers, and on 13.11 one such Read all got no
+    # answer to its last three commands (MLP 8-10). Spaced out, each one is
+    # read and answered on its own; a single command typed in the console
+    # still goes at once, and the order is kept.
+    TX_GAP_S = 0.15
 
     def __init__(self):
         super().__init__()
@@ -894,7 +1663,7 @@ class SerialWorker(QThread):
         err = None
         for attempt in range(3):
             try:
-                self.ser = serial.Serial(self.port, self.baud, timeout=0.1)
+                self.ser = serial.Serial(self.port, self.baud, timeout=0.05)
                 break
             except serial.SerialException as e:
                 err = e
@@ -906,13 +1675,16 @@ class SerialWorker(QThread):
         self._running = True
         self.connection_changed.emit(True, self.port)
         buf = b""
+        t_tx = 0.0
         while self._running:
-            # drain TX queue
-            while self._tx_queue:
+            # one queued command per TX_GAP_S (see above); the read below
+            # waits 50 ms at most, so the gaps come out at 150-200 ms
+            if self._tx_queue and time.monotonic() - t_tx >= self.TX_GAP_S:
                 try:
                     self.ser.write(self._tx_queue.popleft())
                 except serial.SerialException:
                     pass
+                t_tx = time.monotonic()
             # read available bytes, split into lines
             try:
                 data = self.ser.read(256)
@@ -936,6 +1708,185 @@ class SerialWorker(QThread):
 
 
 # ------------------------------------------------------------------------------
+# Settings backup (EB / EL, firmware build 72)
+# ------------------------------------------------------------------------------
+# The firmware prints its stored settings record with EB:
+#
+#     EB: settings record, 420 bytes, layout 6, crc32 1A2B3C4D
+#     EB 0000 <up to 24 bytes as hex>
+#     ...
+#     EB: end
+#
+# and takes it back with EL, a line at a time, each answered "EL: <next> ok".
+# The backup file is that printout as it came, under a few '#' comment lines,
+# so it can be read, compared with diff and even typed back by hand. These
+# three functions are everything that touches the format; they know nothing of
+# Qt or of the serial port, so they can be tested on their own.
+SETTINGS_BACKUP_LINE = 24          # bytes per EL line: 8 + 48 characters < 63
+
+
+def settings_backup_parse(text):
+    """The record held in an EB printout or a backup file.
+
+    Returns (data, layout). Raises ValueError, with a message for the operator,
+    on anything that is not a whole and intact record: a missing header or
+    end, a gap or a repeat in the offsets, bad hex, a length or a CRC that
+    does not match the header."""
+    n = crc = layout = None
+    data = bytearray()
+    ended = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"EB: settings record, (\d+) bytes, layout (\d+), "
+                     r"crc32 ([0-9A-Fa-f]{8})$", line)
+        if m:
+            if n is not None:
+                raise ValueError("two records in one file")
+            n, layout, crc = int(m.group(1)), int(m.group(2)), int(m.group(3), 16)
+            continue
+        if line == "EB: end":
+            ended = True
+            continue
+        m = re.match(r"EB ([0-9A-Fa-f]{4}) ([0-9A-Fa-f]+)$", line)
+        if m:
+            if n is None or ended:
+                raise ValueError("data outside the record")
+            if int(m.group(1), 16) != len(data):
+                raise ValueError("a line is missing or repeated at offset "
+                                 + m.group(1))
+            if len(m.group(2)) % 2:
+                raise ValueError("an odd number of hex digits at offset "
+                                 + m.group(1))
+            data += bytes.fromhex(m.group(2))
+            continue
+        raise ValueError("not a line of a settings backup: " + line[:40])
+    if n is None:
+        raise ValueError("no settings record in it")
+    if not ended:
+        raise ValueError("the record is cut short (no 'EB: end')")
+    if len(data) != n:
+        raise ValueError(f"{len(data)} bytes where the header says {n}")
+    if zlib.crc32(bytes(data)) & 0xFFFFFFFF != crc:
+        raise ValueError("the CRC does not match - the file is damaged")
+    if not data or data[0] != layout:
+        raise ValueError("the layout byte does not match the header")
+    return bytes(data), layout
+
+
+def settings_backup_el_lines(data):
+    """The EL commands that send a record back: the data lines, then END."""
+    lines = []
+    for off in range(0, len(data), SETTINGS_BACKUP_LINE):
+        lines.append("EL %04X %s" % (
+            off, data[off:off + SETTINGS_BACKUP_LINE].hex().upper()))
+    end = "EL END %04X %08X" % (len(data), zlib.crc32(data) & 0xFFFFFFFF)
+    return lines, end
+
+
+def settings_backup_file_text(eb_lines, firmware, when):
+    """A backup file: comments for the reader, then the printout as it came."""
+    head = ["# GPSDO settings backup - the settings record of the flash ring",
+            "# saved " + when + " by gpsdo_tuner v" + TOOL_VERSION,
+            "# firmware: " + (firmware or "unknown"),
+            "# Restore with the tuner (Restore...), or by sending each EB line",
+            "# back as EL and then: EL END <length> <crc32>, both in hex.",
+            "# It holds this board's calibration (CT, LC, span): restoring it to",
+            "# another board gives that board the wrong ones until they are run.",
+            ""]
+    return "\n".join(head + list(eb_lines)) + "\n"
+
+
+# ------------------------------------------------------------------------------
+# Start-up gate: when to read the board's parameters (build 72)
+# ------------------------------------------------------------------------------
+# On connect the tuner reads every parameter its panels show, two dozen
+# commands. Sent at once, they reached a board that was still starting: the
+# USB port comes back at a reset and the firmware waits up to 3 s for it, so
+# the tuner is usually connected before the banner, and its commands waited
+# in the board's buffer until the command task ran - then were answered in
+# the middle of the sensors', the display's and the receiver's start-up lines
+# (Marek's captures of 11.11). So the read waits until the board has finished
+# starting:
+#
+#   - a report has arrived and no start-up line has come for QUIET_S. A board
+#     that is already running has nothing to finish: it is read QUIET_S after
+#     the connect;
+#   - with no report at all (no PPS yet after a power-on, reports paused with
+#     RP), NOREPORT_S without a start-up line. That is longer than the longest
+#     silence in the firmware's setup(), the receiver's baud probe: about 6 s
+#     when nothing answers;
+#   - MAX_S after the connect, the reset or the RUN in any case;
+#   - but never while the board is stopped by its flash check: it answers
+#     nothing but RUN, and starts reporting once it has been given one.
+#
+# Neither a report block nor a status that repeats is a start-up line. "Up:"
+# opens a block and the rest of it arrives with it, in one write; a tab-
+# delimited report (RD) is one line with its fields between tabs. A line seen
+# before in the same wait, digits aside, is a status: the survey-in prints one
+# every second for minutes. The class knows no Qt and keeps no clock of its
+# own, so tools/hosttests/tuner_startup_test.py drives it line by line.
+class StartupGate:
+    QUIET_S = 1.5        # after the first report, this long with no start-up line
+    NOREPORT_S = 8.0     # with no report yet, this long
+    MAX_S = 30.0         # the backstop, from the connect, the reset or the RUN
+    BLOCK_S = 0.3        # the rest of a report block arrives within this of "Up:"
+
+    def __init__(self):
+        self.armed = False
+
+    @staticmethod
+    def is_boot(line):
+        """The firmware prints this once, near the top of every boot."""
+        return line.lstrip().startswith("Reset cause:")
+
+    def arm(self, now):
+        self.armed = True
+        self.t_arm = self.t_last = now
+        self.t_up = None
+        self.report = False
+        self.halted = False
+        self.shapes = set()
+
+    def disarm(self):
+        self.armed = False
+
+    def feed(self, line, now):
+        """One received line, at monotonic time `now`."""
+        if not self.armed:
+            return
+        s = line.strip()
+        if not s:
+            return
+        if s.startswith("Up:") or s.count("\t") >= 3:
+            if self.halted:                      # it was started with RUN after all
+                self.t_arm = now
+            self.report, self.halted, self.t_up = True, False, now
+            return
+        if self.t_up is not None and now - self.t_up <= self.BLOCK_S:
+            return                               # the rest of that report block
+        if "FLASH CHECK FAILED" in s:
+            self.halted = True
+        elif self.halted and s.startswith("Flash check: RUN"):
+            self.halted, self.t_arm = False, now # the backstop counts from the RUN
+        shape = re.sub(r"\d+", "#", s)
+        if shape in self.shapes:
+            return                               # a status that repeats
+        self.shapes.add(shape)
+        self.t_last = now
+
+    def due(self, now):
+        """True once the board has finished starting: read it now."""
+        if not self.armed or self.halted:
+            return False
+        quiet = now - self.t_last
+        if self.report and quiet >= self.QUIET_S:
+            return True
+        return quiet >= self.NOREPORT_S or now - self.t_arm >= self.MAX_S
+
+
+# ------------------------------------------------------------------------------
 # Main window
 # ------------------------------------------------------------------------------
 class GpsdoTuner(QMainWindow):
@@ -952,8 +1903,12 @@ class GpsdoTuner(QMainWindow):
     # Nothing is preallocated, so a five-minute session still costs kilobytes.
     MAXPTS = 604800
 
-    def __init__(self):
+    def __init__(self, theme=None):
         super().__init__()
+        # Light or dark (build 72): main() applies the remembered choice before
+        # the window is built, so that every colour taken at construction is
+        # the right one; the Theme box beside the plots changes it.
+        self._theme = theme or ThemeKeeper(QApplication.instance())
         self.setWindowTitle(f"GPSDO Tuner v{TOOL_VERSION} — live tuning & phase visualisation")
         # Fit a 1366x768 laptop panel with room for the taskbar, rather than
         # assuming a desktop monitor. showMaximized() below takes whatever is
@@ -970,6 +1925,7 @@ class GpsdoTuner(QMainWindow):
         self.data = defaultdict(lambda: RingBuffer(self.MAXPTS))
         self.tbuf = RingBuffer(self.MAXPTS)
         self.last_state = "?"
+        self._rd_mode = False      # the board is sending the tab-delimited report
         self.dac_fullscale = 3.30  # DV, volts at full code; replaced by the device's
         self._active_algo = None   # set from telemetry; toggles LTIC tab sections
         self._logfile = None       # open handle while logging to file, else None
@@ -985,6 +1941,24 @@ class GpsdoTuner(QMainWindow):
         self._ll_active = False
         self._lp_buf = []
         self._lp_active = False
+        self._plot_max = None      # the plot filling the window, or None
+        self._bak_lines = None     # an EB printout being collected, or None
+        self._rst = None           # a restore in progress: dict, or None
+        self._bak_timer = QTimer(self)
+        self._bak_timer.setSingleShot(True)
+        self._bak_timer.timeout.connect(self._backup_timeout)
+        # The read of every parameter (_read_all_params): armed on connect and
+        # by a reset seen while connected, sent once the board has finished
+        # starting (StartupGate), one command every 150 ms from a queue that a
+        # reset or a disconnect empties.
+        self._gate = StartupGate()
+        self._gate_timer = QTimer(self)
+        self._gate_timer.setInterval(200)
+        self._gate_timer.timeout.connect(self._gate_tick)
+        self._sweep = deque()
+        self._sweep_timer = QTimer(self)
+        self._sweep_timer.setInterval(150)
+        self._sweep_timer.timeout.connect(self._sweep_next)
 
         # widgets that read-back panels populate (verb -> spinbox)
         self.ltic_boxes = {}     # (stage, k) -> spinbox
@@ -992,6 +1966,12 @@ class GpsdoTuner(QMainWindow):
         self.pid_boxes = {}      # k -> spinbox (for the currently shown algo)
 
         self._build_ui()
+
+        # Auto follows the desktop when it goes light or dark (Qt 6.5 and later).
+        try:
+            QApplication.instance().styleHints().colorSchemeChanged.connect(self._on_system_scheme)
+        except Exception:
+            pass
 
         # periodic replot (decoupled from serial rate)
         self.timer = QTimer(self)
@@ -1021,6 +2001,7 @@ class GpsdoTuner(QMainWindow):
         # window actually has, and both are allowed to shrink; the tabs scroll if
         # their content will not fit, which is what the scroll areas are for.
         split.setSizes([600, 400])
+        self._ctl_pane = split.widget(1)      # hidden while a plot is maximised
         split.setChildrenCollapsible(True)
         for i, w in enumerate(( 400, 260)):
             split.widget(i).setMinimumWidth(w)
@@ -1028,15 +2009,24 @@ class GpsdoTuner(QMainWindow):
 
         outer.addLayout(self._build_command_row())
 
+        # Esc gives the window back when a plot is maximised (as a second
+        # click on the plot does). A shortcut, not keyPressEvent: the key has
+        # to work whichever widget happens to hold the focus.
+        self._esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._esc.activated.connect(lambda: self._set_plot_max(None))
+
     def _build_connect_row(self):
         row = QHBoxLayout()
         self.port_combo = QComboBox()
         self.refresh_ports()
         refresh = QPushButton("Refresh")
+        refresh.setToolTip("List the serial ports again")
         refresh.clicked.connect(self.refresh_ports)
         self.baud_combo = QComboBox()
         self.baud_combo.addItems(["115200", "57600", "38400", "9600"])
         self.connect_btn = QPushButton("Connect")
+        self.connect_btn.setToolTip("Open the selected port and read every panel from the board, "
+                                    "once it has finished starting - click again to disconnect")
         self.connect_btn.clicked.connect(self.toggle_connect)
         self.status_lbl = QLabel("disconnected")
         # Firmware identity, filled from the V reply (see _handle_line). Kept as
@@ -1051,6 +2041,18 @@ class GpsdoTuner(QMainWindow):
                   QLabel("Baud:"), self.baud_combo, self.connect_btn,
                   self.status_lbl):
             row.addWidget(w)
+        # The whole settings record of the flash ring, to a file and back
+        # (firmware commands EB and EL, build 72).
+        bak = QPushButton("Backup…")
+        bak.setToolTip("Save every setting stored in the flash ring to a file "
+                       "(what is SAVED on the board - run ES first to include "
+                       "a change that is not)")
+        bak.clicked.connect(self.backup_settings)
+        rst = QPushButton("Restore…")
+        rst.setToolTip("Write a settings backup file back to the flash ring")
+        rst.clicked.connect(self.restore_settings)
+        row.addWidget(bak)
+        row.addWidget(rst)
         row.addStretch(1)
         row.addWidget(self.state_lbl)
         return row
@@ -1084,8 +2086,20 @@ class GpsdoTuner(QMainWindow):
         bar.addWidget(clr)
 
         about = QPushButton("About")
+        about.setToolTip("Replay the boot animation")
         about.clicked.connect(self.show_about)
         bar.addWidget(about)
+
+        bar.addWidget(QLabel("Theme:"))
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItems(THEMES)
+        self.theme_combo.setCurrentText(self._theme.choice)
+        self.theme_combo.setToolTip(
+            "Auto - light or dark as the system's app mode says, on Windows 10 too\n"
+            "Light / Dark - whatever the system says\n"
+            "Remembered for the next start.")
+        self.theme_combo.currentTextChanged.connect(self._on_theme_changed)
+        bar.addWidget(self.theme_combo)
 
         self.span_hint = QLabel("")
         self.span_hint.setStyleSheet("font-size:11px;")
@@ -1157,12 +2171,46 @@ class GpsdoTuner(QMainWindow):
         for ln in (self.vph_anchor, self.vph_lo, self.vph_hi):
             self.plot_vph.addItem(ln)
 
-        for p in (self.plot_phase, self.plot_vph, self.plot_freq):
-            v.addWidget(p)
+        # A click on a plot gives it the whole window: the other plots and the
+        # control pane go, and a second click or Esc brings them back. The
+        # scene's sigMouseClicked fires for a click and not for a drag, so
+        # panning and box-zooming still work as they did.
+        self._plots = (self.plot_phase, self.plot_vph, self.plot_freq)
+        for p in self._plots:
+            # Equal stretch, so the three always share the height equally. With
+            # no stretch the layout goes by each plot's size hint, and a plot
+            # that had just filled the window kept most of it after the others
+            # came back.
+            v.addWidget(p, 1)
+            p.setToolTip("Click: maximise this plot - click again or Esc to restore")
+            p.scene().sigMouseClicked.connect(
+                lambda ev, pp=p: self._on_plot_clicked(pp, ev))
         return w
 
+    def _on_plot_clicked(self, plot, ev):
+        # Left button only: the right one opens pyqtgraph's menu. The second
+        # click of a double click arrives flagged as such and is ignored, or a
+        # double click would maximise and restore in one gesture.
+        try:
+            if ev.button() != Qt.MouseButton.LeftButton or ev.double():
+                return
+        except Exception:
+            return
+        self._set_plot_max(None if self._plot_max is plot else plot)
+
+    def _set_plot_max(self, plot):
+        """Maximise one plot (hide the others and the control pane), or with
+        None put everything back."""
+        if plot is self._plot_max:
+            return
+        self._plot_max = plot
+        for p in self._plots:
+            p.setVisible(plot is None or p is plot)
+        self._ctl_pane.setVisible(plot is None)
+
     def _build_control_tabs(self):
-        tabs = QTabWidget()
+        # In rows that wrap (TabRows, build 72), not one line that scrolls.
+        tabs = self._tabs = TabRows()
         # Every tab goes inside a scroll area. A QSplitter will not shrink a pane
         # below its content's minimum size hint, so one crowded tab silently sets
         # the width of the whole right-hand panel and the plots lose the space —
@@ -1177,14 +2225,13 @@ class GpsdoTuner(QMainWindow):
             return sa
 
         # Order follows the algorithm numbers: 3-9 first, then the LTIC line
-        # 10/11/12, then the tools. The FA damping widgets moved into the
-        # algo-10 tab (they are that loop's damping windows, not a peer of
-        # the algorithm groups).
+        # 10-13 on one tab (build 72; one tab each before), then the tools.
+        # The FA damping widgets are on the algo-10 page (they are that loop's
+        # damping windows, not a peer of the algorithm groups).
         tabs.addTab(scrolled(self._tab_pid()), "PID algo 3-9")
-        tabs.addTab(scrolled(self._tab_ltic()), "LTIC (algo 10)")
-        tabs.addTab(scrolled(self._tab_lars()), "LTIC-Lars (algo 11)")
-        tabs.addTab(scrolled(self._tab_algo12()), "LTIC-MLA (algo 12)")
+        tabs.addTab(self._tab_ltic_family(scrolled), "LTIC (algo 10-13)")
         tabs.addTab(scrolled(self._tab_cal()), "Calibration")
+        tabs.addTab(scrolled(self._tab_gnss()), "GNSS")
         tabs.addTab(self._build_monitor(), "Raw monitor")
         tabs.addTab(scrolled(self._tab_help()), "Help")
         return tabs
@@ -1197,11 +2244,217 @@ class GpsdoTuner(QMainWindow):
         s.setMinimumWidth(110)
         return s
 
+    def _tab_ltic_family(self, scrolled):
+        """Algorithms 10-13 on one tab (build 72): the algorithm picked at the
+        top, its page below, as the PID tab does for 3-9. The pick follows the
+        board when the board changes algorithm and otherwise stays where it was
+        put; picking sends nothing. Make active is LA, asked first. Each page
+        scrolls on its own, so the picker stays in view."""
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        bar, self.ltic_pick, self.ltic_make, self.ltic_runs = self._algo_bar(LTIC_FAMILY)
+        bar.setContentsMargins(8, 8, 8, 0)
+        v.addLayout(bar)
+        self.ltic_stack = QStackedWidget()
+        for page in (self._tab_ltic(), self._tab_lars(), self._tab_algo12(), self._tab_kalman()):
+            self.ltic_stack.addWidget(scrolled(page))
+        v.addWidget(self.ltic_stack, 1)
+        self.ltic_pick.currentIndexChanged.connect(self._ltic_page)
+        self._ltic_page(0)
+        return w
+
+    def _algo_bar(self, family):
+        """The bar at the top of the PID and LTIC tabs (build 72): the algorithm
+        whose settings are shown, Make active (LA, asked first), and the one
+        the board runs. Picking sends nothing."""
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel("Algorithm:"))
+        pick = QComboBox()
+        for n, name in family:
+            pick.addItem(f"{n} — {name}", n)
+        pick.setToolTip("Whose settings this tab shows. It sends nothing: the board\n"
+                        "runs the algorithm LA chose, as it says beside")
+        bar.addWidget(pick)
+        make = QPushButton("Make active (LA)")
+        make.setToolTip("Switch the board's loop to the algorithm shown (LA n) - asks\n"
+                        "first. Not saved: ES ALGO keeps it after a reboot")
+        make.clicked.connect(lambda: self._make_active(pick))
+        bar.addWidget(make)
+        runs = QLabel("")
+        self._tone(runs)
+        bar.addWidget(runs)
+        bar.addStretch(1)
+        return bar, pick, make, runs
+
+    def _algo_runs(self, pick, make, runs):
+        """Say which algorithm the board runs, beside the one shown."""
+        n = pick.currentData()
+        a = self._active_algo
+        if a is None:
+            text = "the board's algorithm: not known yet"
+        elif a == n:
+            text = "the board runs this one"
+        else:
+            name = ALGO_NAMES.get(a)
+            text = f"the board runs {a} — {name}" if name else f"the board runs algorithm {a}"
+        runs.setText(text)
+        make.setEnabled(a != n)
+
+    def _algo_follow(self, algo):
+        """The board changed algorithm: its page on whichever tab has it, and
+        what the board runs said on both."""
+        for attr in ("pid", "ltic"):
+            pick = getattr(self, "pid_algo" if attr == "pid" else "ltic_pick", None)
+            if pick is None:
+                continue
+            nums = [pick.itemData(i) for i in range(pick.count())]
+            if algo in nums:
+                pick.setCurrentIndex(nums.index(algo))
+            if attr == "pid":
+                self._algo_runs(pick, self.pid_make, self.pid_runs)
+            else:
+                self._algo_runs(pick, self.ltic_make, self.ltic_runs)
+
+    def _make_active(self, pick):
+        n = pick.currentData()
+        if not self.worker.isRunning():
+            QMessageBox.information(self, "LA", "Connect to the board first.")
+            return
+        self.confirm_send(f"LA {n}",
+                          f"Switch the board's loop to algorithm {n} — {ALGO_NAMES[n]} "
+                          f"(LA {n})?\n\nIt changes at once, and the Raw monitor says what to "
+                          "watch. It is not saved: ES ALGO keeps it after a reboot.")
+
+    def _ltic_page(self, i=None):
+        """Show the picked algorithm's page, and say which one the board runs."""
+        if i is None:
+            i = self.ltic_pick.currentIndex()
+        self.ltic_stack.setCurrentIndex(max(0, i))
+        self._algo_runs(self.ltic_pick, self.ltic_make, self.ltic_runs)
+
+    def _tab_kalman(self):
+        """Algorithm 13, the Kalman filter: its five settings, and what it has
+        measured (KL). The board saves each as it is set - no ES."""
+        w = QWidget()
+        g = QGridLayout(w)
+        row = 0
+        title = QLabel("LTIC-Kalman (algo 13) — Kalman filter: phase, frequency, aging")
+        title.setStyleSheet("font-weight:bold;")
+        g.addWidget(title, row, 0, 1, 4)
+        row += 1
+        self.kf_boxes = {}
+        for verb, label, lo, hi, dec, step, unit, zero, tip in KALMAN_PARAMS:
+            g.addWidget(QLabel(label + ":"), row, 0)
+            if verb == "KQ":
+                box = QLineEdit()
+                box.setPlaceholderText("0 = " + zero)
+                val = QDoubleValidator(lo, hi, 12, box)
+                val.setNotation(QDoubleValidator.Notation.ScientificNotation)
+                box.setValidator(val)
+                box.setMinimumWidth(110)
+            else:
+                box = self._spin(lo, hi, dec, step)
+                if zero:
+                    box.setSpecialValueText(zero)
+            box.setToolTip(tip)
+            self.kf_boxes[verb] = box
+            g.addWidget(box, row, 1)
+            g.addWidget(QLabel(unit), row, 2)
+            b = QPushButton(f"Set {verb}")
+            b.setToolTip(f"Send {verb} - the board saves it at once (no ES)")
+            b.clicked.connect(lambda _, vv=verb: self._kalman_set(vv))
+            g.addWidget(b, row, 3)
+            row += 1
+        rd = QPushButton("Read (KL)")
+        rd.setToolTip("Ask the board for the filter's settings and state (KL)")
+        rd.clicked.connect(lambda: self.worker.send("KL"))
+        g.addWidget(rd, row, 0)
+        row += 1
+        note = QLabel("Saved on the board as they are set, in their own flash record - "
+                      "no ES. R and Q are measured unless pinned: leave KR and KQ at 0 "
+                      "except for an experiment. A holdover needs no setting: with no "
+                      "phase the filter keeps steering from frequency and aging.")
+        note.setWordWrap(True)
+        self._tone(note)
+        g.addWidget(note, row, 0, 1, 4)
+        row += 1
+        g.addWidget(QLabel("What the filter says (KL):"), row, 0, 1, 4)
+        row += 1
+        self.kf_text = QTextEdit()
+        self.kf_text.setReadOnly(True)
+        self.kf_text.setFont(QFont("Consolas" if os.name == "nt" else "Monospace", 8))
+        self.kf_text.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        self.kf_text.setMinimumHeight(170)
+        g.addWidget(self.kf_text, row, 0, 1, 4)
+        g.setColumnStretch(4, 1)
+        self._kl_lines = []
+        self._kl_until = 0.0
+        return w
+
+    def _kalman_set(self, verb):
+        box = self.kf_boxes[verb]
+        if verb == "KQ":
+            try:
+                v = float(box.text().strip() or "0")
+            except ValueError:
+                QMessageBox.warning(self, "KQ", "KQ: a number from 0 to 1, e.g. 2.5e-7 (0 = adapted)")
+                return
+            self.worker.send(f"KQ {v:.3e}" if v else "KQ 0")
+        elif verb == "KR":
+            self.worker.send(f"KR {box.value():.3f}")
+        else:
+            self.worker.send(f"{verb} {int(round(box.value()))}")
+
+    def _kf_fill(self, verb, v):
+        box = getattr(self, "kf_boxes", {}).get(verb)
+        if box is None:
+            return
+        if verb == "KQ":
+            box.setText("0" if v == 0 else f"{v:.3e}")
+        else:
+            box.setValue(v)
+
+    def _kalman_line(self, line):
+        """Every received line, for the algo-13 page: KL's listing, and the
+        replies to KR / KQ / KT / KC / KF."""
+        s = line.rstrip()
+        st = s.strip()
+        if not st or not hasattr(self, "kf_text"):
+            return
+        now = time.monotonic()
+        if st.startswith("Algo 13 (Kalman"):
+            self._kl_lines = [st]
+            self._kl_until = now + 2.0
+            self._gn_cap_until = 0.0    # a GNSS report is over: not into its pane
+            self.kf_text.setPlainText(st)
+            return
+        if now <= self._kl_until and s.startswith("  "):
+            self._kl_lines.append(s)
+            self.kf_text.setPlainText("\n".join(self._kl_lines))
+            m = re.match(r"\s*KR=([\d.]+) ns(\(meas\))?\s+KQ=([-+0-9.eE]+?)(\(adapt\))?\s+"
+                         r"KT=(\d+) s\s+KC=(\d+) s(\(auto\))?", s)
+            if m:
+                self._kf_fill("KR", 0.0 if m.group(2) else float(m.group(1)))
+                self._kf_fill("KQ", 0.0 if m.group(4) else float(m.group(3)))
+                self._kf_fill("KT", float(m.group(5)))
+                self._kf_fill("KC", 0.0 if m.group(7) else float(m.group(6)))
+            m = re.match(r"\s*KF=(\d+) s", s)
+            if m:
+                self._kf_fill("KF", float(m.group(1)))
+            return
+        m = re.match(r"k_([RQTCF])=([-+0-9.eE]+)(.*)$", st)
+        if m:
+            rest = m.group(3)
+            v = 0.0 if any(x in rest for x in ("(measured)", "(adapted)", "(auto", "(off)")) \
+                else float(m.group(2))
+            self._kf_fill("K" + m.group(1), v)
+
     def _tab_ltic(self):
         """Three-stage ACQ/DPLL/LOCK PID, read from LL, written live."""
         w = QWidget()
         g = QGridLayout(w)
-        g.addWidget(QLabel("<b>Stage PID — direct write, live</b>"), 0, 0, 1, 6)
+        g.addWidget(QLabel("<b>LTIC 3-stage (algo 10) — stage PID, direct write, live</b>"), 0, 0, 1, 6)
 
         hdr = ["", "Kp", "Ki", "Kd", "I-limit", ""]
         for c, h in enumerate(hdr):
@@ -1227,25 +2480,29 @@ class GpsdoTuner(QMainWindow):
                 self.ltic_boxes[(stage, k)] = box
                 g.addWidget(box, row, c)
             btn = QPushButton("Apply")
+            btn.setToolTip(f"Send this row ({stage}) to the board. " + "Takes effect at once; not saved until Save (ES LTIC)")
             btn.clicked.connect(lambda _, s=stage: self.apply_ltic_stage(s))
             g.addWidget(btn, row, 5)
             row += 1
             if stage == "ACQ":
                 n = QLabel("ACQ uses Kp and I-limit only — Ki/Kd are inert; "
                            "the centring pull is the ACG command")
-                n.setStyleSheet(
-                    f"color:{theme_colours(w)['muted']}; font-size:11px;")
+                self._tone(n)
                 g.addWidget(n, row, 1, 1, 5)
                 row += 1
 
         read_btn = QPushButton("Read from device (LL)")
+        read_btn.setToolTip("Ask the board for its LTIC settings (LL) and fill these boxes")
         read_btn.clicked.connect(lambda: self.worker.send("LL"))
         g.addWidget(read_btn, row, 0, 1, 3)
         save_btn = QPushButton("Save (ES LTIC)")
+        save_btn.setToolTip("Save the LTIC group to the flash ring (ES LTIC) - asks first")
         save_btn.clicked.connect(lambda: self.confirm_send("ES LTIC",
                                  "Commit LTIC tuning to EEPROM?"))
         g.addWidget(save_btn, row, 3, 1, 2)
         revert_btn = QPushButton("Revert (ER)")
+        revert_btn.setToolTip("Recall the saved settings from the flash ring (ER): "
+                              "undoes every change not saved")
         revert_btn.clicked.connect(lambda: self.confirm_send("ER",
                                    "Reload all parameters from EEPROM?"))
         g.addWidget(revert_btn, row, 5)
@@ -1254,7 +2511,7 @@ class GpsdoTuner(QMainWindow):
         note = QLabel("Values read back from LL. Apply writes one stage live via "
                       "AQ*/DP*/LK* verbs. Nothing is saved until ES.")
         note.setWordWrap(True)
-        note.setStyleSheet(f"color:{theme_colours(w)['muted']}; font-size:11px;")
+        self._tone(note)
         g.addWidget(note, row, 0, 1, 6)
         row += 1
 
@@ -1269,7 +2526,7 @@ class GpsdoTuner(QMainWindow):
         fadesc = QLabel("Shorter windows damp a limit cycle but pass more "
                         "short-tau noise. 100 = firmware default.")
         fadesc.setWordWrap(True)
-        fadesc.setStyleSheet(f"color:{theme_colours(w)['muted']}; font-size:11px;")
+        self._tone(fadesc)
         g.addWidget(fadesc, row, 0, 1, 4)
         row += 1
         g.addWidget(QLabel("DPLL (acquisition):"), row, 0)
@@ -1277,6 +2534,8 @@ class GpsdoTuner(QMainWindow):
         self.fa_dpll.setCurrentText("100")
         g.addWidget(self.fa_dpll, row, 1)
         b1 = QPushButton("Apply FAD")
+        b1.setToolTip("Send the damping window used during acquisition (FAD). "
+                      "Takes effect at once; not saved until Save (ES LTIC)")
         b1.clicked.connect(lambda: self.worker.send(f"FAD {self.fa_dpll.currentText()}"))
         g.addWidget(b1, row, 2)
         row += 1
@@ -1285,13 +2544,18 @@ class GpsdoTuner(QMainWindow):
         self.fa_lock.setCurrentText("100")
         g.addWidget(self.fa_lock, row, 1)
         b2 = QPushButton("Apply FAL")
+        b2.setToolTip("Send the damping window used in lock (FAL). "
+                      "Takes effect at once; not saved until Save (ES LTIC)")
         b2.clicked.connect(lambda: self.worker.send(f"FAL {self.fa_lock.currentText()}"))
         g.addWidget(b2, row, 2)
         row += 1
         readb = QPushButton("Read (FA)")
+        readb.setToolTip("Ask the board for both damping windows (FA)")
         readb.clicked.connect(lambda: self.worker.send("FA"))
         g.addWidget(readb, row, 0)
         saveb = QPushButton("Save (ES LTIC)")
+        saveb.setToolTip("Save the LTIC group, the damping windows included, to the "
+                         "flash ring (ES LTIC) - asks first")
         saveb.clicked.connect(lambda: self.confirm_send("ES LTIC",
                               "Commit FA windows to EEPROM?"))
         g.addWidget(saveb, row, 1, 1, 2)
@@ -1306,7 +2570,7 @@ class GpsdoTuner(QMainWindow):
         w = QWidget()
         g = QGridLayout(w)
         row = 0
-        title = QLabel("Algorithm 11 — LTIC-Lars continuous PI")
+        title = QLabel("LTIC-Lars (algo 11) — continuous PI (after Lars Walenius)")
         title.setStyleSheet("font-weight:bold;")
         g.addWidget(title, row, 0, 1, 6); row += 1
 
@@ -1320,6 +2584,7 @@ class GpsdoTuner(QMainWindow):
             self.lars_boxes[verb] = box
             cell.addWidget(box)
             btn = QPushButton("Set")
+            btn.setToolTip(f"Send {verb} to the board. " + "Takes effect at once; not saved until Save (ES LTIC)")
             btn.clicked.connect(lambda _, v=verb: self.apply_lars_param(v))
             cell.addWidget(btn)
             holder = QWidget(); holder.setLayout(cell)
@@ -1328,9 +2593,12 @@ class GpsdoTuner(QMainWindow):
         g.addWidget(gwrap, row, 0, 1, 6); row += 1
 
         read11 = QPushButton("Read all (LG/LD/…)")
+        read11.setToolTip("Ask the board for every algorithm-11 parameter and fill these boxes")
         read11.clicked.connect(self.read_lars_params)
         g.addWidget(read11, row, 0, 1, 2)
         saveb = QPushButton("Save (ES LTIC)")
+        saveb.setToolTip("Save the LTIC group, algorithm 11's parameters included, to "
+                         "the flash ring (ES LTIC) - asks first")
         saveb.clicked.connect(lambda: self.confirm_send(
             "ES LTIC", "Save LTIC + Lars params to the flash ring?"))
         g.addWidget(saveb, row, 2, 1, 2); row += 1
@@ -1339,7 +2607,7 @@ class GpsdoTuner(QMainWindow):
                       "for a manual scale. Trend: ACQ=freq-led, PLL=phase, "
                       "LOCK=locked. Saved together with LTIC by ES LTIC.")
         note.setWordWrap(True)
-        note.setStyleSheet(f"color:{theme_colours(w)['muted']}; font-size:11px;")
+        self._tone(note)
         g.addWidget(note, row, 0, 1, 6); row += 1
 
         g.setRowStretch(row + 1, 1)
@@ -1358,7 +2626,7 @@ class GpsdoTuner(QMainWindow):
         w = QWidget()
         g = QGridLayout(w)
         row = 0
-        title = QLabel("LTIC-MLA (algo 12) — multi-level accumulator (after Alan Cashin, MIS42N)")
+        title = QLabel("LTIC-MLA-Alan (algo 12) — multi-level accumulator (after Alan Cashin, MIS42N)")
         title.setStyleSheet("font-weight:bold;")
         g.addWidget(title, row, 0, 1, 6); row += 1
 
@@ -1374,6 +2642,7 @@ class GpsdoTuner(QMainWindow):
             self.algo12_boxes[verb] = box
             cell.addWidget(box)
             btn = QPushButton("Set")
+            btn.setToolTip(f"Send {verb} to the board. " + "Takes effect at once; not saved until Save (ES ALGO)")
             btn.setMaximumWidth(110)
             btn.clicked.connect(lambda _, v=verb: self.apply_algo12_param(v))
             cell.addWidget(btn)
@@ -1418,17 +2687,24 @@ class GpsdoTuner(QMainWindow):
         # ---- actions -------------------------------------------------------
         acts = QHBoxLayout()
         read12 = QPushButton("Read all")
+        read12.setToolTip("Ask the board for the algorithm-12 parameters and its limit table")
         read12.clicked.connect(self.read_algo12_params)
         acts.addWidget(read12)
         setlim = QPushButton("Send limits")
+        setlim.setToolTip("Send the whole limit table, one MLP per level. "
+                          "Takes effect at once; not saved until Save (ES ALGO)")
         setlim.clicked.connect(self.apply_algo12_limits)
         acts.addWidget(setlim)
         listb = QPushButton("List (ML)")
+        listb.setToolTip("Print every algorithm-12 parameter in the Raw monitor (ML)")
         listb.clicked.connect(lambda: self.worker.send("ML"))
         acts.addWidget(listb)
-        saveb = QPushButton("Save (ES ALGO12)")
+        saveb = QPushButton("Save (ES ALGO)")
+        saveb.setToolTip("Save the algorithm group, algorithm 12's block included, to "
+                         "the flash ring (ES ALGO) - asks first")
         saveb.clicked.connect(lambda: self.confirm_send(
-            "ES ALGO12", "Save algo-12 parameters to the flash ring?"))
+            "ES ALGO", "Save the algorithm group, algorithm 12's block included, "
+                       "to the flash ring?"))
         acts.addWidget(saveb)
         acts.addStretch(1)
         actw = QWidget(); actw.setLayout(acts)
@@ -1443,7 +2719,7 @@ class GpsdoTuner(QMainWindow):
             "UNTUNED — only the 128 s limit was ever derived (125 ns, from "
             "10 MHz +/-0.01 Hz); Alan describes the rest as arbitrary.")
         note.setWordWrap(True)
-        note.setStyleSheet(f"color:{theme_colours(w)['muted']}; font-size:11px;")
+        self._tone(note)
         g.addWidget(note, row, 0, 1, 6); row += 1
 
         g.setRowStretch(row, 1)
@@ -1510,10 +2786,11 @@ class GpsdoTuner(QMainWindow):
             "manual command box at the bottom of the window. Most parameter "
             "verbs READ when given no argument and WRITE when given one "
             "(e.g. <b>LG</b> shows the gain, <b>LG 0.3</b> sets it). "
-            "Nothing is persistent until you run <b>ES</b>.")
+            "Settings marked auto-saved are stored at once; the rest last until "
+            "a reboot unless you run <b>ES</b>.")
         intro.setWordWrap(True)
         intro.setTextFormat(Qt.RichText)
-        intro.setStyleSheet(f"color:{theme_colours(w)['muted']}; font-size:11px;")
+        self._tone(intro)
         outer.addWidget(intro)
 
         body = QTextEdit()
@@ -1551,18 +2828,16 @@ class GpsdoTuner(QMainWindow):
             ]),
             ("Reporting", [
                 ("RH / RD",     "Report format: human readable / tab delimited"),
+                ("",            "  The plots and the CSV need RH."),
                 ("RP / RR",     "Report pause / resume"),
-                ("",            "  Same as RP / RR, but you do not have to get a"),
-                ("",            "  command in edgeways while reports scroll past."),
-                ("",            "  A bare ESC toggles; ESC followed by [ or O is"),
-                ("",            "  an arrow key and is ignored."),
                 ("TL 0|1",      "Per-task CPU load on the telemetry line, as a"),
                 ("",            "  TL: field at the end of the sensor row. Off at"),
                 ("",            "  every boot and never stored - it is a bench"),
                 ("",            "  diagnostic, not a setting. SW shows the same"),
                 ("",            "  numbers once without turning the line on."),
                 ("F",           "Flush the frequency ring buffers"),
-                ("T [baud]",    "GPS tunnel on USB for u-center (300 s)"),
+                ("T [baud]",    "GPS tunnel on USB for u-center (300 s); not while"),
+                ("",            "  the receiver restarts (GR)"),
                 ("CS",          "Correction statistics: RMS of the loop's own"),
                 ("",            "  corrections over the last 100 / 1k / 10k / 100k"),
                 ("",            "  CORRECTIONS - not seconds, because the rate"),
@@ -1577,12 +2852,29 @@ class GpsdoTuner(QMainWindow):
             ]),
             ("Discipline mode", [
                 ("MH / MD",     "Mode holdover / mode disciplined"),
+                ("",            "  On algos 10-13 the holdover model may steer the DAC"),
+                ("",            "  in a holdover instead of freezing it (HM, below)."),
+                ("TEST [ON|OFF]", "Test mode: the loop off and the DAC yours (SP,"),
+                ("",            "  up/dp), to find the span window and the like by"),
+                ("",            "  hand. Nothing is written to the flash: ES, EE, EL,"),
+                ("",            "  CR, the calibrations, LRN R, SPAN CLR and every"),
+                ("",            "  setting that saves itself are refused until TEST"),
+                ("",            "  OFF; bare, they still report. TEST OFF puts back"),
+                ("",            "  the code the test began at and the loop takes over"),
+                ("",            "  as after a holdover. Every display shows it."),
+                ("",            "  Not during a calibration or the warm-up. RAM only:"),
+                ("",            "  a reboot ends it. TEST alone: on or off, how long."),
                 ("LA <0-13>",   "Loop algorithm select. 10 = LTIC 3-stage,"),
-                ("",            "  11 = LTIC-Lars, 12 = LTIC-MLA (multi-level"),
-                ("",            "  accumulator), 13 = Kalman (phase, freq, aging)"),
+                ("",            "  11 = LTIC-Lars, 12 = LTIC-MLA-Alan (multi-level"),
+                ("",            "  accumulator), 13 = LTIC-Kalman (phase, freq,"),
+                ("",            "  aging). Make active on the PID and LTIC tabs"),
+                ("",            "  sends it, after asking."),
                 ("SP <n>",      "Set the PWM DAC directly (1-65535) — manual override."),
                 ("",            "  A whole-LSB intent, so it clears the fine fraction"),
                 ("",            "  (see DAC). CT, LC, the ramps and holdover do too."),
+                ("up1 / up10",  "Raise the DAC code by 1 / 10 LSB (16-bit), by hand"),
+                ("",            "  like SP; refused while a calibration runs"),
+                ("dp1 / dp10",  "Lower the DAC code by 1 / 10 LSB, the same way"),
                 ("DAC",         "No argument: report. Which path is driving the pin,"),
                 ("",            "  the 24-bit code beside the 16-bit view the displays"),
                 ("",            "  and the flash ring use, the fraction between them,"),
@@ -1596,7 +2888,8 @@ class GpsdoTuner(QMainWindow):
                 ("DAC DITH",    "  the JUMPERS switch the signal and this tells the"),
                 ("DAC EXT",     "  firmware which path it is steering, so the step"),
                 ("",            "  size, the telemetry and the fine path describe what"),
-                ("",            "  is actually connected. Auto-saved (ES ALGO)."),
+                ("",            "  is actually connected. ES ALGO keeps it - it does"),
+                ("",            "  not save itself (DV, AV and VS save the same group)."),
                 ("",            "  Unset defaults to DITH. PWM and DITH share PB9, so"),
                 ("",            "  choosing PWM does not tear the DMA down - it writes"),
                 ("",            "  the same code with the low 8 bits cleared, which is"),
@@ -1614,13 +2907,13 @@ class GpsdoTuner(QMainWindow):
                 ("",            "  and the command says that instead of guessing."),
                 ("DV <v>",      "Volts at full code, for the report's 'commanded'"),
                 ("",            "  (2.50..5.50). 3.30 — the default — is the PWM model;"),
-                ("",            "  set 5.00 on an AD5680 board or the report flags"),
-                ("",            "  MISMATCH on every reading. Three decimals are kept:"),
-                ("",            "  4.096 for a 4.096 V reference. Auto-saved (ES ALGO)."),
+                ("",            "  set 4.096 on an AD5680 board (an ADR4540 reference)"),
+                ("",            "  or the report flags a false MISMATCH. Three decimals"),
+                ("",            "  are kept. Auto-saved (ES ALGO)."),
                 ("AV <x>",      "Divide ratio of the divider before the ADC pin"),
                 ("",            "  (1.00..10.00, default direct). Scales 'measured' and"),
                 ("",            "  every Vctl display. With a 10k+10k sense divider at"),
-                ("",            "  the DAC output: DV 5.00 + AV 2.00 make the check"),
+                ("",            "  the DAC output: DV 4.096 + AV 2.00 make the check"),
                 ("",            "  exact. Auto-saved (ES ALGO)."),
                 ("VS [VCC|VREF]","What the PA0 divider is jumpered to — auto-saved"),
                 ("",            "  (ES ALGO). VCC (the default) is the 5 V rail, as on"),
@@ -1714,7 +3007,7 @@ class GpsdoTuner(QMainWindow):
                 ("LTR [V]",     "Temperature reference, in VOLTS (stored as counts)"),
                 ("",            "  Trend: ACQ = frequency-led, PLL = phase, LOCK = locked"),
             ]),
-            ("LTIC-MLA (algo 12) — multi-level accumulator", [
+            ("LTIC-MLA-Alan (algo 12) — multi-level accumulator", [
                 ("MG [v]",      "Gain, LSB per ns. 0 = derive it from the CT"),
                 ("",            "  calibration, which is usually what you want."),
                 ("",            "  NOT the same quantity as algo 11's LG, even"),
@@ -1740,7 +3033,7 @@ class GpsdoTuner(QMainWindow):
                 ("",            "  noise alone triggers. Every per-level"),
                 ("",            "  multiplier follows from it. Default 3600."),
                 ("ML",          "List gain, run level, limit source and limits"),
-                ("ES ALGO12",   "Save the algo-12 block to the flash ring"),
+                ("ES ALGO",     "Save the algo-12 block (with the algorithm group)"),
                 ("",            ""),
                 ("",  "After Alan Cashin (MIS42N). Input is phase in ns from"),
                 ("",  "the LTIC detector — about 1 ns, against 100 ns for the"),
@@ -1770,7 +3063,7 @@ class GpsdoTuner(QMainWindow):
                 ("",  "flashes are normal and healthy - a correcting loop is a"),
                 ("",  "working loop."),
             ]),
-            ("Algorithm 13 — Kalman filter", [
+            ("LTIC-Kalman (algo 13) — Kalman filter", [
                 ("KL",          "List the filter state: the phase, frequency and"),
                 ("",            "  aging it believes, how well it believes them,"),
                 ("",            "  what R and Q it has measured, and how many"),
@@ -1798,15 +3091,110 @@ class GpsdoTuner(QMainWindow):
                 ("",            "  frequency and aging. The trend shows HOLD."),
                 ("",            ""),
             ]),
+            ("Holdover model — algorithms 10-13 (build 72)", [
+                ("HM",          "No argument: report. State, what was learned (ageing"),
+                ("",            "  per day, per hPa, per degree or mA), and this board's"),
+                ("",            "  measured holdover: model against a frozen DAC after"),
+                ("",            "  2, 6, 12 and 24 h. States: OFF, LEARN (under 24 h in"),
+                ("",            "  lock), CHECK (learned, not yet shown to beat a frozen"),
+                ("",            "  DAC), READY, STEER (steering a holdover now)."),
+                ("HM 0|1|2",    "0 = every holdover frozen, as before build 72."),
+                ("",            "  1 = auto (the default): the model steers a holdover"),
+                ("",            "  once it has learned 24 h in lock AND its own virtual"),
+                ("",            "  holdovers - one every 3 h, scored against the code"),
+                ("",            "  the loop really wrote - have beaten a frozen DAC."),
+                ("",            "  2 = steer as soon as 24 h are learned."),
+                ("HM X <src>",  "The model's second input: BMP (default), AHT, LM75"),
+                ("",            "  (temperatures), INA (oven current) or OFF. Pressure,"),
+                ("",            "  the first, is always the BMP280's."),
+                ("HM P 0|1",    "Pressure term on/off (default on)"),
+                ("HM A 0|1",    "Ageing term on/off (default on)"),
+                ("HM TAU <min>", "Lag of the inputs, 10..720 minutes (default 120)"),
+                ("HM MEM <h>",  "Memory of the fit, 12..240 hours (default 48)"),
+                ("HM RESET",    "Forget what was learned and start again. Changing X,"),
+                ("",            "  P, A, TAU or MEM does the same, and so do a span"),
+                ("",            "  jumper move and another DAC path."),
+                ("",            "  All auto-saved (ES HM). The model itself lives in"),
+                ("",            "  RAM: a reboot starts the 24 h again."),
+                ("",            ""),
+                ("",  "In lock the model only learns - it never touches the loop."),
+                ("",  "In a holdover (MH, or automatic) it writes the DAC once a"),
+                ("",  "minute and prints the expected time error at the start and"),
+                ("",  "every hour; a holdover it does not steer says why. SP, a"),
+                ("",  "sweep, a calibration, HM 0 or an input that jumps stops the"),
+                ("",  "steering and leaves the DAC where it is. Without CT the"),
+                ("",  "errors are in LSB*h, not us. Algorithm 9 keeps its own"),
+                ("",  "thermal holdover; HM does not apply to it."),
+            ]),
+            ("Receiver: integrity, masks, delays, systems (build 72)", [
+                ("GI",          "No argument: report. Antenna supervisor, jamming"),
+                ("",            "  monitor and spoofing detector as the receiver states"),
+                ("",            "  them, and its elevation mask, C/N0 floor, delays and"),
+                ("",            "  systems beside the ones set here; what the receiver"),
+                ("",            "  is (MON-VER), the survey-in and the last restart."),
+                ("",            "  GE, GC, CD and GNSS without an argument print the"),
+                ("",            "  same report. The GNSS tab reads it."),
+                ("GI <faults>", "Faults that START A HOLDOVER, like a lost fix: any of"),
+                ("",            "  ANT JAM SPOOF, or ALL; 0 (the default) = report"),
+                ("",            "  only. A fault counts from the second report in a"),
+                ("",            "  row until a minute after the last; the holdover ends"),
+                ("",            "  after 10 s of reference without it. Jamming counts"),
+                ("",            "  only in the receiver's CRITICAL state, which needs"),
+                ("",            "  its interference monitor enabled (CFG-ITFM)."),
+                ("GE <deg>|OFF", "Elevation mask, 0..60 degrees. OFF = the receiver's"),
+                ("",            "  own (the firmware's boot configuration sets 5)."),
+                ("GC <dBHz>|OFF", "Per-satellite C/N0 floor, 1..50 dBHz. OFF = the"),
+                ("",            "  receiver's own."),
+                ("CD <ns> [ns]", "Antenna cable delay (-20000..20000 ns) and, optional,"),
+                ("",            "  user delay (+-1000000 ns). CD OFF = the receiver's"),
+                ("",            "  own. They move the PPS, and the loop follows: set"),
+                ("",            "  once, before a run. About 5 ns per metre of RG58."),
+                ("GNSS <list>|OFF", "Constellations: any of GPS GAL GLO BDS QZSS SBAS,"),
+                ("",            "  e.g. GNSS GPS,GAL,QZSS. GPS is always kept. An M8T"),
+                ("",            "  runs at most three of GPS/GAL/GLO/BDS; a LEA-6T has"),
+                ("",            "  no CFG-GNSS and refuses. The receiver may restart"),
+                ("",            "  its tracking. OFF = what it had."),
+                ("",            "  All auto-saved (ES GNSS). Nothing is written to the"),
+                ("",            "  receiver unless set; what is set goes to its RAM and"),
+                ("",            "  again at every boot (CFG-NAV5/NAVX5/TP5/GNSS, or"),
+                ("",            "  CFG-VALSET on a ZED-F9T). A receiver that took no"),
+                ("",            "  UBX command at boot - a clone - is sent nothing."),
+                ("GR [start]",  "Restart the GNSS module: HOT (the default), WARM or"),
+                ("",            "  COLD. A controlled software reset (UBX-CFG-RST);"),
+                ("",            "  then it is set up again as at boot, GE GC CD GNSS"),
+                ("",            "  are sent again and a new survey-in starts, with"),
+                ("",            "  SVT / SVA. The loop holds over until it is back."),
+                ("",            "  Send and restart on the GNSS tab ends with it."),
+                ("",            "  Refused during a calibration and while the GPS"),
+                ("",            "  tunnel (T) is open; T is refused while it runs."),
+            ]),
             ("Storage (flash ring)", [
-                ("ES [obj]",    "Save settings. Group: TZ / PID / LTIC / FLAGS / ALGO12 / ALGO / PO"),
+                ("ES [obj]",    "Save settings. Group: TZ / PID / LTIC / FLAGS /"),
+                ("",            "  ALGO / PO / HM / GNSS (ALGO: every algorithm,"),
+                ("",            "  algorithm 12's block included; GNSS: GI GE GC CD"),
+                ("",            "  GNSS SVT SVA)"),
                 ("ER",          "Recall settings from the ring"),
                 ("EE",          "Erase settings (back to defaults)"),
+                ("EB",          "Backup: print the stored settings record (the"),
+                ("",            "  Backup… button saves it to a file)"),
+                ("EL <off> <hex>", "Restore a record printed by EB, line by line;"),
+                ("",            "  then EL END <len> <crc32> (the Restore… button)"),
                 ("EW",          "Flash wear stats: erase cycles and slots used"),
                 ("FR",          "Flash ring status (always on since v0.96; see EW)"),
             ]),
             ("GPS and environment", [
-                ("SV <0|1>",    "Survey-in / Time Mode on a timing receiver"),
+                ("SV <0|1>",    "Survey-in / Time Mode on a timing receiver, from"),
+                ("",            "  the next survey-in (GR, or a reboot). Auto-saved."),
+                ("",            "  No argument: the survey-in now - on or off, its"),
+                ("",            "  limits, where it stands - and the last GR."),
+                ("SVT <s>|DEF", "Survey-in minimum time, 10..86400 s; DEF = the"),
+                ("",            "  build's GPSDO_SVIN_MIN_SECS"),
+                ("SVA <m>|DEF", "Survey-in accuracy limit, 0.01..100 m, to the mm"),
+                ("",            "  (SVA 1.5); DEF = the build's GPSDO_SVIN_ACC_LIMIT."),
+                ("",            "  A survey ends when both are met. New limits are"),
+                ("",            "  for the next one (GR, or a reboot); one under way"),
+                ("",            "  keeps its own. Auto-saved (ES GNSS). With no"),
+                ("",            "  argument SVT and SVA report as SV does."),
                 ("TZ <zone>",   "Timezone with DST, e.g. TZ Adelaide (see H TZ)"),
                 ("TO <n|A>",    "Fixed UTC offset (h or h:mm), or A to guess from position"),
                 ("LT 0|1",      "Show UTC or local time"),
@@ -1816,10 +3204,22 @@ class GpsdoTuner(QMainWindow):
             ("Boot behaviour", [
                 ("WU 0|1",      "OCXO warm-up on boot"),
                 ("SPL 0|1",     "Boot animation: 1 = full show, 0 = static"),
+                ("RUN",         "Only after FLASH CHECK FAILED at boot (build 72):"),
+                ("",            "  start that firmware anyway, at your own risk. The"),
+                ("",            "  board stops there before it drives anything and"),
+                ("",            "  asks for the firmware to be uploaded again."),
             ]),
         ]
 
-        col = theme_colours(w)
+        self._help_sections = sections
+        self._help_body = body
+        body.setHtml(self._help_html())
+        outer.addWidget(body, 1)
+        return w
+
+    def _help_html(self):
+        """The command reference as HTML, in the theme's colours."""
+        col = theme_colours(self)
         html = ["<style>"
                 f"h3{{margin:10px 0 3px 0;color:{col['head']};font-size:12px;}}"
                 "table{border-collapse:collapse;margin-bottom:4px;}"
@@ -1827,57 +3227,143 @@ class GpsdoTuner(QMainWindow):
                 f"td.v{{color:{col['verb']};font-weight:bold;white-space:nowrap;}}"
                 f"td.d{{color:{col['desc']};}}"
                 "</style>"]
-        for title, rows in sections:
+        for title, rows in self._help_sections:
             html.append(f"<h3>{title}</h3><table>")
             for verb, desc in rows:
                 v = verb.replace("<", "&lt;").replace(">", "&gt;")
                 d = desc.replace("<", "&lt;").replace(">", "&gt;")
                 html.append(f"<tr><td class='v'>{v}</td><td class='d'>{d}</td></tr>")
             html.append("</table>")
-        body.setHtml("".join(html))
-        outer.addWidget(body, 1)
-        return w
+        return "".join(html)
 
     def _tab_pid(self):
-        """KP/KI/KD/IL for a selectable algorithm 3-9."""
+        """Algorithms 3-9 (build 72: each with its name and a few words, and only
+        the settings it takes), picked at the top as on the LTIC tab. Picking
+        fills the boxes from what the board said at connect (LP 3..9) and sends
+        nothing."""
         w = QWidget()
-        g = QGridLayout(w)
-        g.addWidget(QLabel("<b>Classic PID — algorithms 3-9</b>"), 0, 0, 1, 4)
-        g.addWidget(QLabel("Algorithm:"), 1, 0)
-        self.pid_algo = QComboBox()
-        self.pid_algo.addItems([str(n) for n in range(3, 10)])
-        g.addWidget(self.pid_algo, 1, 1)
-        readb = QPushButton("Read (LP)")
-        readb.clicked.connect(lambda: self.worker.send(f"LP {self.pid_algo.currentText()}"))
-        g.addWidget(readb, 1, 2)
+        v = QVBoxLayout(w)
+        bar, self.pid_algo, self.pid_make, self.pid_runs = self._algo_bar(
+            [(n, name) for n, name, _d, _p in PID_FAMILY])
+        v.addLayout(bar)
 
-        row = 2
-        for k, dec in (("Kp", 4), ("Ki", 6), ("Kd", 3), ("IL", 1)):
-            g.addWidget(QLabel(k), row, 0)
-            box = self._spin(0.0, 100000.0, dec, 0.1)
-            self.pid_boxes[k] = box
-            g.addWidget(box, row, 1)
-            verb = {"Kp": "KP", "Ki": "KI", "Kd": "KD", "IL": "IL"}[k]
+        self.pid_about_box = QGroupBox()
+        al = QVBoxLayout(self.pid_about_box)
+        self.pid_about = QLabel("")
+        self.pid_about.setWordWrap(True)
+        al.addWidget(self.pid_about)
+        v.addWidget(self.pid_about_box)
+
+        par = QGroupBox("Settings")
+        g = QGridLayout(par)
+        self.pid_rows = {}
+        for r, (verb, (label, what, lo, hi, dec, step, key)) in enumerate(PID_PARAMS.items()):
+            lab = QLabel(label)
+            box = self._spin(lo, hi, dec, step)
+            self.pid_boxes[key] = box
             btn = QPushButton(f"Apply {verb}")
-            btn.clicked.connect(lambda _, vv=verb, kk=k: self.apply_pid(vv, kk))
-            g.addWidget(btn, row, 2)
-            row += 1
-
+            btn.setToolTip(f"Send {verb} for the algorithm shown. Takes effect at once; "
+                           "kept over a reboot only after Save (ES PID)")
+            btn.clicked.connect(lambda _, vv=verb: self.apply_pid(vv))
+            hint = QLabel(what)
+            self._tone(hint)
+            g.addWidget(lab, r, 0)
+            g.addWidget(box, r, 1)
+            g.addWidget(btn, r, 2)
+            g.addWidget(hint, r, 3)
+            self.pid_rows[verb] = (lab, box, btn, hint)
+        g.setColumnStretch(3, 1)
+        btns = QHBoxLayout()
+        readb = QPushButton("Read (LP)")
+        readb.setToolTip("Ask the board again for the shown algorithm's settings (LP n)")
+        readb.clicked.connect(lambda: self.worker.send(f"LP {self._pid_n()}"))
+        btns.addWidget(readb)
         saveb = QPushButton("Save (ES PID)")
-        saveb.clicked.connect(lambda: self.confirm_send("ES PID",
-                              "Commit algo 3-9 PID to EEPROM?"))
-        g.addWidget(saveb, row, 0, 1, 3)
-        row += 1
-        note = QLabel("KP/KI/KD apply to algos 3-7; IL (I-limit) to 3-9. "
-                      "Read LP first to load the current values.")
+        saveb.setToolTip("Save algorithms 3-9 to the flash ring (ES PID) - asks first")
+        saveb.clicked.connect(lambda: self.confirm_send(
+            "ES PID", "Save the settings of algorithms 3-9 to the flash ring (ES PID)?"))
+        btns.addWidget(saveb)
+        btns.addStretch(1)
+        g.addLayout(btns, len(PID_PARAMS), 0, 1, 4)
+        v.addWidget(par)
+
+        note = QLabel("Applied at once and kept until a reboot; Save (ES PID) stores "
+                      "them. After CT there is little to touch here - that is what CT "
+                      "is for. Algorithms 0-2 are diagnostic and have no settings.")
         note.setWordWrap(True)
-        note.setStyleSheet(f"color:{theme_colours(w)['muted']}; font-size:11px;")
-        g.addWidget(note, row, 0, 1, 3)
-        g.setRowStretch(row + 1, 1)
+        self._tone(note)
+        v.addWidget(note)
+        v.addStretch(1)
+        self._pid_vals = {}
+        self.pid_algo.currentIndexChanged.connect(self._pid_page)
+        self._pid_page()
         return w
 
+    def _pid_n(self):
+        return int(self.pid_algo.currentData())
+
+    def _pid_page(self, _i=None):
+        """The picked algorithm: its words, its settings and nothing else, and
+        the values the board last gave for it."""
+        n = self._pid_n()
+        _num, name, about, params = PID_FAMILY[[f[0] for f in PID_FAMILY].index(n)]
+        self.pid_about_box.setTitle(f"{n} — {name}")
+        self.pid_about.setText(about)
+        for verb, widgets in self.pid_rows.items():
+            for x in widgets:
+                x.setVisible(verb in params)
+        for key, val in self._pid_vals.get(n, {}).items():
+            box = self.pid_boxes.get(key)
+            if box is not None:
+                box.setValue(val)
+        self._algo_runs(self.pid_algo, self.pid_make, self.pid_runs)
+
+    def _pid_store(self, algo, vals):
+        """What the board said about one algorithm: kept, and shown if it is
+        the one on the tab."""
+        self._pid_vals.setdefault(algo, {}).update(vals)
+        if algo == self._pid_n():
+            for key, val in vals.items():
+                box = self.pid_boxes.get(key)
+                if box is not None:
+                    box.setValue(val)
+
+    def _pid_extra_line(self, line):
+        """LP 8 and LP 9 answer in shapes of their own, and BC / BS / NS by
+        name; read for the PID tab (build 72). True when the line was theirs."""
+        st = line.strip()
+        now = time.monotonic()
+        if st.startswith("Algo 8 hybrid") or st.startswith("Algo 9 NN"):
+            self._lp_x = 8 if st.startswith("Algo 8") else 9
+            self._lp_x_until = now + 1.5
+            return True
+        if getattr(self, "_lp_x", None) and now <= self._lp_x_until:
+            if self._lp_x == 8 and st.startswith(("FLL[6]", "PLL[7]")):
+                return True
+            m = re.search(r"BC=([-+]?[\d.]+)\s+BS=([-+]?[\d.]+)\s+IL=([-+]?[\d.]+)", st)
+            if self._lp_x == 8 and m:
+                self._lp_x = None
+                self._pid_store(8, {"BC": float(m.group(1)), "BS": float(m.group(2)),
+                                    "IL": float(m.group(3))})
+                return True
+            m = re.search(r"NS=([-+]?[\d.]+)\s+IL=([-+]?[\d.]+)", st)
+            if self._lp_x == 9 and m:
+                self._lp_x = None
+                self._pid_store(9, {"NS": float(m.group(1)), "IL": float(m.group(2))})
+                return True
+        for prefix, algo, key in (("Blend crossover:", 8, "BC"), ("Blend scale:", 8, "BS"),
+                                  ("NN max step:", 9, "NS")):
+            if st.startswith(prefix):
+                try:
+                    self._pid_store(algo, {key: float(st[len(prefix):].split()[0])})
+                except (ValueError, IndexError):
+                    pass
+                return True
+        return False
+
     def _tab_cal(self):
-        """LTIC detector calibration + polarity."""
+        """LTIC detector calibration + polarity, and the EFC span jumper's
+        calibration, read only (build 72)."""
         w = QWidget()
         g = QGridLayout(w)
         g.addWidget(QLabel("<b>LTIC detector calibration</b>"), 0, 0, 1, 3)
@@ -1888,6 +3374,7 @@ class GpsdoTuner(QMainWindow):
             self.cal_boxes[verb] = box
             g.addWidget(box, row, 1)
             btn = QPushButton("Apply")
+            btn.setToolTip(f"Send {verb} to the board. " + "Takes effect at once; not saved until Save (ES LTIC)")
             btn.clicked.connect(lambda _, vv=verb: self.apply_cal(vv))
             g.addWidget(btn, row, 2)
             row += 1
@@ -1897,20 +3384,154 @@ class GpsdoTuner(QMainWindow):
         self.pol_combo.addItems(["-1", "0", "+1"])
         g.addWidget(self.pol_combo, row, 1)
         polb = QPushButton("Apply LPOL")
+        polb.setToolTip("Send the detector polarity (LPOL). "
+                        "Takes effect at once; not saved until Save (ES LTIC)")
         polb.clicked.connect(lambda: self.worker.send(
             f"LPOL {self.pol_combo.currentText().lstrip('+')}"))
         g.addWidget(polb, row, 2)
         row += 1
 
         readb = QPushButton("Read (LL)")
+        readb.setToolTip("Ask the board for its calibration (LL) and fill these boxes")
         readb.clicked.connect(lambda: self.worker.send("LL"))
         g.addWidget(readb, row, 0)
         saveb = QPushButton("Save (ES LTIC)")
+        saveb.setToolTip("Save the LTIC group, the calibration included, to the flash "
+                         "ring (ES LTIC) - asks first")
         saveb.clicked.connect(lambda: self.confirm_send("ES LTIC",
                               "Commit calibration to EEPROM?"))
         g.addWidget(saveb, row, 1, 1, 2)
+        row += 1
+        g.addWidget(self._span_box(), row, 0, 1, 3)
         g.setRowStretch(row + 1, 1)
         return w
+
+    # ---- the span box on the Calibration tab (build 72) ----------------------
+    # What SPAN says, and the DAC report, which prints the same lines: the
+    # position the EFC span jumper is in, and what CT measured in each, FULL
+    # and REDUCED. Read only: CT measures the position the jumper is in and
+    # SPAN CLR forgets one, both from the command box. Read at connect, and
+    # again after every line that changes it (span_reread_wanted).
+    def _span_box(self):
+        box = QGroupBox("EFC span jumper (SPAN)")
+        g = QGridLayout(box)
+        g.setHorizontalSpacing(20)
+        right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        g.addWidget(QLabel("Jumper:"), 0, 0)
+        self.sp_jumper = QLabel("-")
+        self.sp_jumper.setWordWrap(True)
+        self.sp_jumper.setToolTip("Jumper fitted = PB14 to ground = REDUCED;\n"
+                                  "open or unwired = FULL")
+        g.addWidget(self.sp_jumper, 0, 1, 1, 4)
+        for c, (head, tip) in enumerate((
+                ("K mHz/LSB", "What CT measured in this position: how far one LSB\n"
+                              "of the 16-bit code moves the frequency"),
+                ("LSB/Hz", "The same, the other way round: LSB per hertz"),
+                ("null", "The code CT found 10 MHz at in this position,\n"
+                         "renewed by every code pair measured since")), start=1):
+            h = QLabel(f"<b>{head}</b>")
+            h.setToolTip(tip)
+            h.setAlignment(right)
+            g.addWidget(h, 1, c)
+        self.sp_rows = {}
+        for r, pos in enumerate(SPAN_POSITIONS, start=2):
+            name = QLabel(pos)
+            name.setToolTip("Jumper open (PB14 high)" if pos == "FULL"
+                            else "Jumper fitted (PB14 to ground)")
+            g.addWidget(name, r, 0)
+            cells = []
+            for c in range(1, 4):
+                v = QLabel("-")
+                v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                v.setAlignment(right)
+                g.addWidget(v, r, c)
+                cells.append(v)
+            # "not calibrated - ..." over the three cells, shown instead of them
+            status = QLabel("")
+            status.setWordWrap(True)
+            status.setVisible(False)
+            g.addWidget(status, r, 1, 1, 4)
+            self.sp_rows[pos] = (name, cells, status)
+        g.addWidget(QLabel("Ratio:"), 4, 0)
+        self.sp_ratio = QLabel("-")
+        self.sp_ratio.setWordWrap(True)
+        self.sp_ratio.setToolTip(
+            "FULL's K over REDUCED's, and the code pair: a code in each position\n"
+            "that puts the same voltage on the EFC - with it a move of the\n"
+            "jumper keeps the frequency")
+        g.addWidget(self.sp_ratio, 4, 1, 1, 4)
+        rb = QPushButton("Read (SPAN)")
+        rb.setToolTip("Ask the board for the span report (SPAN) and fill this box")
+        rb.clicked.connect(lambda: self.worker.send("SPAN"))
+        g.addWidget(rb, 5, 0)
+        note = QLabel("Read only, as the board reports it. CT measures the position "
+                      "the jumper is in; SPAN CLR FULL|REDUCED forgets one. Read at "
+                      "connect, and again after a span message or a CT.")
+        note.setWordWrap(True)
+        self._tone(note)
+        g.addWidget(note, 5, 1, 1, 4)
+        g.setColumnStretch(4, 1)
+        self._sp_lines = []
+        self._sp_until = 0.0
+        self._sp_reread = QTimer(self)
+        self._sp_reread.setSingleShot(True)
+        self._sp_reread.timeout.connect(self._span_reread)
+        return box
+
+    def _span_line(self, line):
+        """Every received line, for the span box. True when it is one of the
+        span report's lines: those are this box's, and no other window's."""
+        if not hasattr(self, "sp_rows"):
+            return False
+        s = line.rstrip()
+        kind = span_line_kind(s)
+        if kind is None:
+            if span_reread_wanted(s):
+                self._sp_reread.start(2000)     # one read for a burst of them
+            return False
+        now = time.monotonic()
+        if kind == "head":
+            # A new report, so the replies before it are over: the GNSS
+            # report's window and KL's, which take every indented line for a
+            # moment after their first, close.
+            self._sp_lines = [s]
+            self._sp_until = now + 2.0
+            self._gn_cap_until = 0.0
+            self._kl_until = 0.0
+        elif now <= self._sp_until:
+            self._sp_lines.append(s)
+        else:
+            return True
+        self._span_show()
+        return True
+
+    def _span_show(self):
+        r = span_report_parse(self._sp_lines)
+        if not r:
+            return
+        self.sp_jumper.setText(f"{r['active']} (PB14 {r['pin']})" if r["sense"] else r["note"])
+        for pos, (name, cells, status) in self.sp_rows.items():
+            name.setText(f"<b>{pos}</b>" if r.get("active") == pos else pos)
+            d = r.get(pos, {})
+            st = d.get("status")
+            for v, key in zip(cells, ("k", "lsb_hz", "null")):
+                v.setText(d.get(key) or "-")
+                v.setVisible(st is None)
+            status.setText(st or "")
+            status.setVisible(st is not None)
+        p = r.get("pair")
+        self.sp_ratio.setText(
+            "-" if "ratio" not in r else
+            f"{r['ratio']}x, " + (f"pair FULL {p[0]} = REDUCED {p[1]}" if p else r["pair_note"]))
+
+    def _span_reread(self):
+        """Two seconds after the last line that changes what SPAN says: read
+        it again - unless the board is not connected, the read at connect is
+        still to come or under way (it reads SPAN too), or a backup or a
+        restore is (their lines are their own)."""
+        if (self.worker.isRunning() and not self._gate.armed and not self._sweep
+                and self._bak_lines is None and self._rst is None):
+            self.worker.send("SPAN")
 
     def _build_monitor(self):
         w = QWidget()
@@ -1922,6 +3543,7 @@ class GpsdoTuner(QMainWindow):
         v.addWidget(self.monitor)
         row = QHBoxLayout()
         clear = QPushButton("Clear")
+        clear.setToolTip("Empty this monitor (a log file being written is not touched)")
         clear.clicked.connect(self.monitor.clear)
         row.addWidget(clear)
 
@@ -1989,15 +3611,507 @@ class GpsdoTuner(QMainWindow):
         self.cmd_edit.setPlaceholderText("Type any firmware command (e.g. LL, FAL 10, ES LTIC) and Enter")
         self.cmd_edit.returnPressed.connect(self.send_manual)
         send = QPushButton("Send")
+        send.setToolTip("Send the command typed on the left (Enter does the same)")
         send.clicked.connect(self.send_manual)
+        quick = {"LL": "List the LTIC settings and calibration (LL)",
+                 "FA": "Show the two frequency-damping windows (FA)",
+                 "H": "Print the firmware's command list (H)",
+                 "SAW": "Show whether the sawtooth (qErr) correction is on (SAW)",
+                 "WU": "Show whether the OCXO warm-up at boot is on (WU)"}
         for q in ("LL", "FA", "H", "SAW", "WU"):
             b = QPushButton(q)
+            b.setToolTip(quick[q])
             b.setMaximumWidth(52)
             b.clicked.connect(lambda _, cc=q: self.worker.send(cc))
             row.addWidget(b)
         row.addWidget(self.cmd_edit, 1)
         row.addWidget(send)
         return row
+
+    # ---- the GNSS tab (build 72) ------------------------------------------
+    # The receiver's settings (GNSS, GE, GC, CD, GI) and the survey-in's (SV,
+    # SVT, SVA), sent to the board; a restart of the module (GR) after them;
+    # and what the module says of itself, from the receiver report (GI). Only
+    # what changed is sent: each of those commands saves itself on the board,
+    # and a flash write that changes nothing is wear for nothing. Never the
+    # position: the report has none, and from the telemetry only the
+    # satellite count and HDOP are read.
+    def _tone(self, label, role="muted", extra="font-size:11px;"):
+        """A label in one of theme_colours()'s colours, kept by _retheme()."""
+        label.setProperty("tone", role)
+        label.setProperty("tone_extra", extra)
+        label.setStyleSheet(f"color:{theme_colours(self)[role]}; {extra}")
+        return label
+
+    def _tab_gnss(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        intro = QLabel(
+            "The GNSS module's settings. <b>Send and restart</b> sends what has "
+            "changed - each setting is saved on the board as it is set - and then "
+            "restarts the module (GR): the loop holds over until it is back, it is "
+            "set up again as at boot and a new survey-in starts. The position is "
+            "never shown here.")
+        intro.setWordWrap(True)
+        intro.setTextFormat(Qt.RichText)
+        self._tone(intro)
+        v.addWidget(intro)
+
+        rx = QGroupBox("Module settings")
+        g = QGridLayout(rx)
+        r = 0
+        g.addWidget(QLabel("Systems:"), r, 0, Qt.AlignmentFlag.AlignTop)
+        sg = QGridLayout()
+        gps = QCheckBox("GPS")
+        gps.setChecked(True)
+        gps.setEnabled(False)
+        gps.setToolTip("GPS is always on")
+        sg.addWidget(gps, 0, 0)
+        self.gn_sys = {}
+        for k, name in enumerate(GNSS_SYS_ORDER[1:], start=1):
+            cb = QCheckBox(name)
+            self.gn_sys[name] = cb
+            sg.addWidget(cb, k // 3, k % 3)
+        g.addLayout(sg, r, 1, 1, 3)
+        r += 1
+        self.gn_sys_own = QCheckBox("module's own")
+        self.gn_sys_own.setToolTip("GNSS OFF: leave the systems as the module keeps them")
+        g.addWidget(self.gn_sys_own, r, 1, 1, 3)
+        self.gn_sys_own.toggled.connect(lambda on: [cb.setEnabled(not on) for cb in self.gn_sys.values()])
+        r += 1
+
+        def row(label, box, unit, own_text, tip):
+            nonlocal r
+            g.addWidget(QLabel(label), r, 0)
+            g.addWidget(box, r, 1)
+            g.addWidget(QLabel(unit), r, 2)
+            own = QCheckBox(own_text)
+            own.setToolTip(tip)
+            own.toggled.connect(lambda on, b=box: b.setEnabled(not on))
+            g.addWidget(own, r, 3)
+            r += 1
+            return own
+
+        self.gn_elev = QSpinBox(); self.gn_elev.setRange(0, 60); self.gn_elev.setValue(10)
+        self.gn_elev_own = row("Elevation mask:", self.gn_elev, "deg", "module's own",
+                               "GE OFF: the module's own elevation mask")
+        self.gn_cno = QSpinBox(); self.gn_cno.setRange(1, 50); self.gn_cno.setValue(20)
+        self.gn_cno_own = row("C/N0 floor:", self.gn_cno, "dBHz", "module's own",
+                              "GC OFF: the module's own per-satellite C/N0 floor")
+        self.gn_cable = QSpinBox(); self.gn_cable.setRange(-20000, 20000); self.gn_cable.setValue(0)
+        self.gn_cd_own = row("Cable delay:", self.gn_cable, "ns", "module's own",
+                             "CD OFF: the module's own delays. A delay moves the PPS, and "
+                             "the loop follows it: set it once, before a run")
+        self.gn_user = QSpinBox(); self.gn_user.setRange(-1000000, 1000000); self.gn_user.setValue(0)
+        g.addWidget(QLabel("User delay:"), r, 0)
+        g.addWidget(self.gn_user, r, 1)
+        g.addWidget(QLabel("ns"), r, 2)
+        self.gn_cd_own.toggled.connect(lambda on: self.gn_user.setEnabled(not on))
+        r += 1
+        g.addWidget(QLabel("Holdover on:"), r, 0)
+        gh = QHBoxLayout()
+        self.gn_gi = {}
+        for name, tip in (("ANT", "an open or shorted antenna"), ("JAM", "jamming in the critical state"),
+                          ("SPOOF", "spoofing indicated by the module")):
+            cb = QCheckBox(name)
+            cb.setToolTip("GI: " + tip + " starts a holdover, as a lost fix does")
+            self.gn_gi[name] = cb
+            gh.addWidget(cb)
+        gh.addStretch(1)
+        g.addLayout(gh, r, 1, 1, 3)
+        r += 1
+        v.addWidget(rx)
+
+        sv = QGroupBox("Survey-in (timing modules)")
+        gs = QGridLayout(sv)
+        self.gn_sv = QCheckBox("Survey-in on (SV)")
+        self.gn_sv.setChecked(True)
+        self.gn_sv.setToolTip("SV 1: a survey-in, then Time Mode; SV 0: navigation mode")
+        gs.addWidget(self.gn_sv, 0, 0, 1, 4)
+        self.gn_svt = QSpinBox(); self.gn_svt.setRange(10, 86400); self.gn_svt.setValue(300)
+        self.gn_svt.setSingleStep(60)
+        gs.addWidget(QLabel("Minimum time:"), 1, 0)
+        gs.addWidget(self.gn_svt, 1, 1)
+        gs.addWidget(QLabel("s"), 1, 2)
+        self.gn_svt_def = QCheckBox("build default")
+        self.gn_svt_def.setToolTip("SVT DEF: GPSDO_SVIN_MIN_SECS from gpsdo_config.h")
+        self.gn_svt_def.toggled.connect(lambda on: self.gn_svt.setEnabled(not on))
+        gs.addWidget(self.gn_svt_def, 1, 3)
+        self.gn_sva = QDoubleSpinBox(); self.gn_sva.setRange(0.01, 100.0); self.gn_sva.setDecimals(3)
+        self.gn_sva.setSingleStep(0.5); self.gn_sva.setValue(5.0)
+        gs.addWidget(QLabel("Accuracy limit:"), 2, 0)
+        gs.addWidget(self.gn_sva, 2, 1)
+        gs.addWidget(QLabel("m"), 2, 2)
+        self.gn_sva_def = QCheckBox("build default")
+        self.gn_sva_def.setToolTip("SVA DEF: GPSDO_SVIN_ACC_LIMIT from gpsdo_config.h")
+        self.gn_sva_def.toggled.connect(lambda on: self.gn_sva.setEnabled(not on))
+        gs.addWidget(self.gn_sva_def, 2, 3)
+        svn = QLabel("A survey ends when both are met. New limits are used by the next "
+                     "survey-in: the restart below starts one.")
+        svn.setWordWrap(True)
+        self._tone(svn)
+        gs.addWidget(svn, 3, 0, 1, 4)
+        self.gn_sv_box = sv
+        v.addWidget(sv)
+
+        bar = QHBoxLayout()
+        rd = QPushButton("Read")
+        rd.setToolTip("Ask the board for the receiver report (GI) and fill this tab from it")
+        rd.clicked.connect(self.gnss_read)
+        bar.addWidget(rd)
+        bar.addStretch(1)
+        v.addLayout(bar)
+        bar = QHBoxLayout()
+        self.gn_start = QComboBox()
+        self.gn_start.addItems(["Hot start", "Warm start", "Cold start"])
+        self.gn_start.setToolTip(
+            "How the module restarts (GR):\n"
+            "Hot  - keeps what it knows of the sky: back in seconds\n"
+            "Warm - forgets the ephemerides: back in about half a minute\n"
+            "Cold - forgets everything: u-blox's advice after switching a system OFF")
+        bar.addWidget(self.gn_start)
+        go = QPushButton("Send and restart")
+        go.setToolTip("Send what has changed, then restart the module (GR) - asks first")
+        go.clicked.connect(self.gnss_send_restart)
+        bar.addWidget(go)
+        only = QPushButton("Restart only")
+        only.setToolTip("Restart the module (GR) without sending anything - asks first")
+        only.clicked.connect(self.gnss_restart_only)
+        bar.addWidget(only)
+        bar.addStretch(1)
+        v.addLayout(bar)
+        self.gn_status = QLabel("")
+        self.gn_status.setWordWrap(True)
+        v.addWidget(self.gn_status)
+
+        dg = QGroupBox("What the module says")
+        gd = QGridLayout(dg)
+        self.gn_facts = {}
+        for k, (key, label) in enumerate((
+                ("module", "Module:"), ("antenna", "Antenna:"), ("jamming", "Jamming:"),
+                ("spoofing", "Spoofing:"), ("faults", "Faults now:"), ("running", "Running now:"),
+                ("survey", "Survey-in:"), ("restart", "Last restart:"), ("sky", "Satellites:"))):
+            gd.addWidget(QLabel(label), k, 0, Qt.AlignmentFlag.AlignTop)
+            val = QLabel("-")
+            val.setWordWrap(True)
+            val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            gd.addWidget(val, k, 1)
+            self.gn_facts[key] = val
+        gd.setColumnStretch(1, 1)
+        v.addWidget(dg)
+
+        self.gn_text = QTextEdit()
+        self.gn_text.setReadOnly(True)
+        self.gn_text.setFont(QFont("Consolas" if os.name == "nt" else "Monospace", 8))
+        self.gn_text.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap)
+        self.gn_text.setMinimumHeight(150)
+        self.gn_text.setToolTip("The last receiver report, and what the board said "
+                                "during the last restart")
+        v.addWidget(self.gn_text, 1)
+
+        self._gn_board = {}         # what the board holds: command name -> command
+        self._gn_lines = []         # the receiver report being collected
+        self._gn_cap_until = 0.0
+        self._gn_fill = False       # fill the controls from the next report
+        self._gn_restarting = False
+        self._gn_log_lines = []
+        self._gn_sky = ""
+        self._gn_refresh_due = False
+        self._gn_watch = QTimer(self)
+        self._gn_watch.setSingleShot(True)
+        self._gn_watch.timeout.connect(self._gnss_restart_silent)
+        return w
+
+    def _gnss_controls(self):
+        return {
+            "sys_own": self.gn_sys_own.isChecked(),
+            "sys": [n for n, cb in self.gn_sys.items() if cb.isChecked()],
+            "elev_own": self.gn_elev_own.isChecked(), "elev": self.gn_elev.value(),
+            "cno_own": self.gn_cno_own.isChecked(), "cno": self.gn_cno.value(),
+            "cd_own": self.gn_cd_own.isChecked(), "cable": self.gn_cable.value(),
+            "user": self.gn_user.value(),
+            "gi": [n for n, cb in self.gn_gi.items() if cb.isChecked()],
+            "timing": self.gn_sv_box.isEnabled(),
+            "sv": self.gn_sv.isChecked(),
+            "svt_def": self.gn_svt_def.isChecked(), "svt": self.gn_svt.value(),
+            "sva_def": self.gn_sva_def.isChecked(), "sva": self.gn_sva.value(),
+        }
+
+    def _gnss_fill(self, st):
+        """The controls from what the board holds."""
+        if "GNSS" in st:
+            own = st["GNSS"] == "GNSS OFF"
+            self.gn_sys_own.setChecked(own)
+            names = [] if own else st["GNSS"].split(" ", 1)[1].split(",")
+            for n, cb in self.gn_sys.items():
+                cb.setChecked(n in names)
+        for key, own_box, box in (("GE", self.gn_elev_own, self.gn_elev),
+                                  ("GC", self.gn_cno_own, self.gn_cno)):
+            if key in st:
+                arg = st[key].split(" ", 1)[1]
+                own_box.setChecked(arg == "OFF")
+                if arg != "OFF":
+                    box.setValue(int(arg))
+        if "CD" in st:
+            parts = st["CD"].split()
+            self.gn_cd_own.setChecked(parts[1] == "OFF")
+            if parts[1] != "OFF":
+                self.gn_cable.setValue(int(parts[1]))
+                self.gn_user.setValue(int(parts[2]))
+        if "GI" in st:
+            words = st["GI"].split()[1:]
+            for n, cb in self.gn_gi.items():
+                cb.setChecked(n in words)
+        if "SV" in st:
+            self.gn_sv.setChecked(st["SV"] == "SV 1")
+        if "SVT" in st:
+            arg = st["SVT"].split()[1]
+            self.gn_svt_def.setChecked(arg == "DEF")
+            if arg != "DEF":
+                self.gn_svt.setValue(int(arg))
+        if "SVA" in st:
+            arg = st["SVA"].split()[1]
+            self.gn_sva_def.setChecked(arg == "DEF")
+            if arg != "DEF":
+                self.gn_sva.setValue(float(arg))
+
+    def _gnss_status(self, text, bad=False):
+        self.gn_status.setText(text)
+        self.gn_status.setStyleSheet("color:#c62828; font-weight:bold;" if bad else "")
+
+    def _gnss_connected(self):
+        if self.worker.isRunning():
+            return True
+        QMessageBox.information(self, "GNSS", "Connect to the board first.")
+        return False
+
+    def gnss_read(self):
+        if not self._gnss_connected():
+            return
+        self._gn_fill = True
+        self.worker.send("GI")
+
+    def _gnss_start_word(self):
+        return self.gn_start.currentText().split()[0].upper()       # HOT / WARM / COLD
+
+    def gnss_send_restart(self):
+        if not self._gnss_connected():
+            return
+        cmds = gnss_changes(self._gn_board, gnss_commands(self._gnss_controls()))
+        start = self._gnss_start_word()
+        what = ("\n".join("    " + c for c in cmds) if cmds else
+                "    (nothing has changed - only the restart)")
+        if not self._gn_board:
+            what += "\n\n(Nothing has been read from the board yet, so all of them go.)"
+        q = (f"Send to the board:\n\n{what}\n\nand restart the GNSS module "
+             f"({start.lower()} start)?\n\nThe loop holds over until the module is "
+             "back - about 10 to 20 s, then 10 s of clean reference - and a new "
+             "survey-in starts, in navigation mode until it is done.")
+        if QMessageBox.question(self, "Send and restart the GNSS module", q,
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                                ) != QMessageBox.StandardButton.Yes:
+            return
+        for c in cmds:
+            self.worker.send(c)
+        self._gnss_restart(start)
+
+    def gnss_restart_only(self):
+        if not self._gnss_connected():
+            return
+        start = self._gnss_start_word()
+        q = (f"Restart the GNSS module ({start.lower()} start)?\n\nThe loop holds over "
+             "until it is back, and a new survey-in starts.")
+        if QMessageBox.question(self, "Restart the GNSS module", q,
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                                ) != QMessageBox.StandardButton.Yes:
+            return
+        self._gnss_restart(start)
+
+    def _gnss_restart(self, start):
+        self._gn_log_lines = []
+        self._gn_restarting = True
+        self.worker.send(f"GR {start}")
+        self._gnss_status(f"Restarting the module ({start.lower()} start) - the loop holds over...")
+        self._gn_watch.start(120000)
+
+    def _gnss_restart_silent(self):
+        if self._gn_restarting:
+            self._gn_restarting = False
+            self._gnss_status("No word from the board on the restart in two minutes - "
+                              "see the Raw monitor", bad=True)
+
+    def _gnss_log(self, line):
+        self._gn_log_lines.append(redact_position(line))
+        self._gn_log_lines = self._gn_log_lines[-60:]
+        self._gnss_refresh_soon()
+
+    def _gnss_refresh_soon(self):
+        if not self._gn_refresh_due:
+            self._gn_refresh_due = True
+            QTimer.singleShot(250, self._gnss_refresh)
+
+    def _gnss_refresh(self):
+        self._gn_refresh_due = False
+        st, fx = gnss_report_parse(self._gn_lines)
+        self._gn_board.update(st)
+        if self._gn_fill and st:
+            self._gn_fill = False
+            self._gnss_fill(st)
+        if "no_timing" in fx:
+            self.gn_sv_box.setEnabled(False)
+            self.gn_sv_box.setToolTip("This firmware is built without GPSDO_GPS_TIMING")
+        def put(key, text, alarm=False):
+            lbl = self.gn_facts[key]
+            lbl.setText(text or "-")
+            lbl.setStyleSheet("color:#c62828; font-weight:bold;" if alarm else "")
+        mod = fx.get("module", "")
+        if fx.get("software"):
+            mod = (mod + "\n" if mod else "") + fx["software"]
+        if fx.get("generation") and not mod:
+            mod = fx["generation"]
+        if fx:
+            put("module", mod)
+            ant = fx.get("antenna", "")
+            put("antenna", ant + (f"  ({fx['rf_age']})" if fx.get("rf_age") else ""),
+                alarm=ant.startswith(("OPEN", "SHORT")))
+            jam = fx.get("jamming", "")
+            put("jamming", jam + (f"; {fx['rf']}" if fx.get("rf") else ""),
+                alarm=jam.startswith(("WARNING", "CRITICAL")))
+            put("spoofing", fx.get("spoofing", ""), alarm="INDICATED" in fx.get("spoofing", ""))
+            put("faults", fx.get("faults", ""), alarm=fx.get("faults", "none") != "none")
+            put("running", "\n".join(x for x in (fx.get("systems_now", ""), fx.get("masks_now", ""),
+                                                 fx.get("delays_now", "")) if x))
+            sv = fx.get("survey", "")
+            if fx.get("limits"):
+                sv += f"\nlimits {fx['limits']}"
+            if fx.get("survey_limits"):
+                sv += f"\nthis survey: {fx['survey_limits']} (new limits at the next)"
+            put("survey", sv)
+            put("restart", fx.get("restart", "") +
+                (f"\nset up again (lost settings): {fx['resetup']}" if fx.get("resetup") else ""))
+        put("sky", self._gn_sky)
+        text = [redact_position(l) for l in self._gn_lines]
+        if self._gn_log_lines:
+            text += ["", "--- what the board has said since the last restart ---"] + self._gn_log_lines
+        self.gn_text.setPlainText("\n".join(text))
+
+    def _gnss_line(self, line):
+        """Every received line, for the GNSS tab."""
+        s = line.rstrip()
+        st = s.strip()
+        if not st:
+            return
+        now = time.monotonic()
+        # the receiver report: its first line starts a new one; the survey-in
+        # and restart parts follow it, or come alone from SV / SVT / SVA
+        if st.startswith(("GNSS integrity: receiver", "GNSS integrity: the receiver",
+                          "GNSS integrity: needs")):
+            self._gn_lines = [s]
+            self._gn_cap_until = now + 2.5
+            self._kl_until = 0.0        # KL's listing is over: not into its pane
+            self._gnss_refresh_soon()
+            return
+        if st.startswith(("GNSS survey-in", "GNSS restart (GR)")):
+            if now > self._gn_cap_until:
+                self._gn_lines = [l for l in self._gn_lines if not l.strip().startswith(
+                    ("GNSS survey-in", "GNSS restart (GR)", "limits:", "now:", "this survey",
+                     "set up again"))]
+            self._gn_lines.append(s)
+            self._gn_cap_until = now + 2.5
+            self._kl_until = 0.0
+            self._gnss_refresh_soon()
+            return
+        if now <= self._gn_cap_until and s.startswith("  "):
+            self._gn_lines.append(s)
+            self._gnss_refresh_soon()
+            return
+        # what the board says while the module restarts, and the settings'
+        # outcomes ("GNSS: ...") and integrity changes at any time
+        if st.startswith(("GNSS restart:", "GR:", "GNSS:", "GNSS integrity:")) or (
+                self._gn_restarting and st.startswith(
+                    ("GPS", "UBX:", "LEA-T:", "No GPS response"))):
+            self._gnss_log(st)
+            if st.startswith("GNSS: setting the receiver up again"):
+                # the board found that the module had lost its settings and
+                # sets it up again by itself (build 72): followed as a restart
+                self._gn_restarting = True
+                self._gn_watch.start(120000)
+                self._gnss_status("The module had lost its settings - the board is setting it "
+                                  "up again; the loop holds over...")
+            m = re.match(r"GNSS(?: restart: done|: set up again) in (\d+) s(.*)$", st)
+            if m:
+                self._gn_restarting = False
+                self._gn_watch.stop()
+                bad = "no UBX" in m.group(2)
+                again = st.startswith("GNSS: set up again")
+                self._gnss_status((f"The module is set up again after {m.group(1)} s" if again else
+                                   f"The module is back after {m.group(1)} s")
+                                  + (" - but it has taken no UBX command since" if bad else
+                                     " - reading what it says...") , bad=bad)
+                # after a GR the tab takes the board's settings again; after a
+                # set-up the board made by itself, what is in the tab stays
+                self._gn_fill = not again
+                QTimer.singleShot(600, lambda: self.worker.send("GI"))
+            elif st.startswith(("GR: a restart is under way", "GR: not ")):
+                self._gn_restarting = False
+                self._gn_watch.stop()
+                self._gnss_status(st, bad=True)
+            return
+        m = re.match(r"Unknown command: (GR|SVT|SVA|GI)\b", st)
+        if m:
+            self._gn_restarting = False
+            self._gn_watch.stop()
+            self._gnss_status(f"This firmware does not know {m.group(1)}: the GNSS tab needs "
+                              "build 72 of 19.11.2026 or later", bad=True)
+            return
+        # the sky, from the report's position line - its count and HDOP only
+        if "Sat:" in s and "HDOP:" in s:
+            m1 = re.search(r"Sat:\s*(\d+)", s)
+            m2 = re.search(r"HDOP:\s*(\S+)", s)
+            if m1 and m2:
+                h = m2.group(1)
+                sky = f"{m1.group(1)} in use, HDOP {h}" + (" - Time Mode" if h == "TIME" else "")
+                if sky != self._gn_sky:
+                    self._gn_sky = sky
+                    self.gn_facts["sky"].setText(sky)
+
+    def _retheme(self):
+        """After a theme change: everything that took a colour when it was made."""
+        col = theme_colours(self)
+        # A widget with a style sheet of its own (a bold label, a smaller font)
+        # took the palette when it was polished and keeps it: set again, it
+        # reads the new one. Without this a Light after a Dark left the state
+        # label and the span hint in the dark theme's light grey.
+        for wdg in self.findChildren(QWidget):
+            ss = wdg.styleSheet()
+            if ss and not wdg.property("tone"):
+                wdg.setStyleSheet("")
+                wdg.setStyleSheet(ss)
+        for lbl in self.findChildren(QLabel):
+            role = lbl.property("tone")
+            if role:
+                lbl.setStyleSheet(f"color:{col[role]}; {lbl.property('tone_extra') or ''}")
+        if getattr(self, "_help_body", None) is not None:
+            self._help_body.setHtml(self._help_html())
+        if getattr(self, "_tabs", None) is not None:
+            self._tabs.restyle()
+        set_dark_title_bar(self, self._theme.dark)
+
+    def _on_theme_changed(self, choice):
+        self._theme.apply(choice)
+        try:
+            s = tuner_settings()
+            s.setValue("theme", choice)
+            s.sync()
+        except Exception:
+            pass
+        self._retheme()
+
+    def _on_system_scheme(self, *_):
+        """The desktop went light or dark: Auto follows it."""
+        if self._theme.choice == "Auto":
+            self._theme.apply("Auto")
+            self._retheme()
 
     # ---- actions ----------------------------------------------------------
     def apply_ltic_stage(self, stage):
@@ -2006,10 +4120,15 @@ class GpsdoTuner(QMainWindow):
             val = self.ltic_boxes[(stage, k)].value()
             self.worker.send(f"{verb} {val:g}")
 
-    def apply_pid(self, verb, k):
-        algo = self.pid_algo.currentText()
-        val = self.pid_boxes[k].value()
-        self.worker.send(f"{verb} {algo} {val:g}")
+    def apply_pid(self, verb):
+        n = self._pid_n()
+        key = PID_PARAMS[verb][6]
+        val = self.pid_boxes[key].value()
+        if verb in ("BC", "BS", "NS"):              # one value each, not per algorithm
+            self.worker.send(f"{verb} {val:g}")
+        else:
+            self.worker.send(f"{verb} {n} {val:g}")
+        self._pid_vals.setdefault(n, {})[key] = val
 
     def apply_cal(self, verb):
         val = self.cal_boxes[verb].value()
@@ -2076,6 +4195,7 @@ class GpsdoTuner(QMainWindow):
             return
         self._active_algo = algo
         self._apply_plot_series()
+        self._algo_follow(algo)
 
     def _plot_family(self):
         # 10 and 11 shared a family until 11 got its own overlay: the panes are
@@ -2138,6 +4258,165 @@ class GpsdoTuner(QMainWindow):
             self.worker.send(txt)
             self.cmd_edit.clear()
 
+    # ---- settings backup / restore (EB / EL) ------------------------------
+    def _backup_busy(self):
+        return self._bak_lines is not None or self._rst is not None
+
+    def _fw_text(self):
+        return " ".join(x for x in (self._fw_ver, self._fw_date, self._fw_time,
+                                    ("build " + self._fw_build) if self._fw_build else "")
+                        if x)
+
+    def backup_settings(self):
+        if not self.worker.isRunning():
+            QMessageBox.information(self, "Backup settings", "Connect to the board first.")
+            return
+        if self._backup_busy():
+            return
+        self._bak_lines = []
+        self._bak_timer.start(4000)      # before the send: the answer stops it
+        self.worker.send("EB")
+
+    def _later(self, box, title, text):
+        """A message box, opened once the line handler has returned.
+
+        A modal dialog runs an event loop of its own, and one opened from the
+        handler of a line runs it INSIDE that handler: every line that arrives
+        while it is open is handled - logged, shown, parsed - before the line
+        that opened it, which reaches the log and the Raw monitor only when the
+        dialog closes. Marek's capture of 11.11 had `EB: end` eight seconds and
+        eight reports after the printout, the time the Save dialog was open.
+        The flash warning in _on_line was opened this way from the start."""
+        QTimer.singleShot(0, lambda: box(self, title, text))
+
+    def _backup_line(self, line):
+        """A line while an EB printout is being collected."""
+        if line.startswith("EB: no settings record"):
+            self._bak_timer.stop()
+            self._bak_lines = None
+            self._later(QMessageBox.information, "Backup settings",
+                        "The board has no saved settings record yet.\n"
+                        "Save one with ES, then back it up.")
+            return
+        self._bak_lines.append(line)
+        if line != "EB: end":
+            return
+        self._bak_timer.stop()
+        lines, self._bak_lines = self._bak_lines, None
+        try:
+            data, layout = settings_backup_parse("\n".join(lines))
+        except ValueError as e:
+            self._later(QMessageBox.warning, "Backup settings",
+                        f"The printout did not arrive whole: {e}.\nTry again.")
+            return
+        # The Save dialog after this handler (see _later): "EB: end" is logged in its place.
+        QTimer.singleShot(0, lambda: self._backup_save(lines, data, layout))
+
+    def _backup_save(self, lines, data, layout):
+        name = time.strftime("gpsdo_settings_%Y%m%d_%H%M.txt")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save settings backup", name, "Settings backup (*.txt);;All files (*)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(settings_backup_file_text(
+                    lines, self._fw_text(), time.strftime("%Y-%m-%d %H:%M")))
+        except OSError as e:
+            QMessageBox.warning(self, "Backup settings", f"Could not write the file: {e}")
+            return
+        self.monitor.append(f"*** settings backup: {len(data)} bytes, layout {layout} -> {path}")
+
+    def restore_settings(self):
+        if not self.worker.isRunning():
+            QMessageBox.information(self, "Restore settings", "Connect to the board first.")
+            return
+        if self._backup_busy():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open settings backup", "", "Settings backup (*.txt);;All files (*)")
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            data, layout = settings_backup_parse(text)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Restore settings", f"Not a usable backup: {e}")
+            return
+        saved = re.search(r"^# firmware: (.*)$", text, re.M)
+        r = QMessageBox.question(
+            self, "Restore settings",
+            f"Write this backup to the board's flash ring?\n\n"
+            f"{os.path.basename(path)}: {len(data)} bytes, layout {layout}\n"
+            f"saved from: {saved.group(1) if saved else 'unknown'}\n\n"
+            "It replaces EVERY stored setting, the CT / LC / span calibration\n"
+            "included, and the board recalls them at once. Back up the present\n"
+            "settings first if you may want them again.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if r != QMessageBox.StandardButton.Yes:
+            return
+        lines, end = settings_backup_el_lines(data)
+        self._rst = {"lines": lines, "end": end, "i": 0, "n": len(data)}
+        self._bak_timer.start(3000)
+        self.worker.send(lines[0])
+
+    def _restore_line(self, line):
+        """An 'EL:' answer while a restore is in progress: send the next line
+        only when the firmware has said it took the last one."""
+        r = self._rst
+        if "error" in line:
+            self._bak_timer.stop()
+            self._rst = None
+            self._later(QMessageBox.warning, "Restore settings",
+                        f"The board refused it; nothing was written.\n{line}")
+            return
+        if line.startswith("EL: restored"):
+            self._bak_timer.stop()
+            self._rst = None
+            self.monitor.append(f"*** settings restored: {r['n']} bytes")
+            QTimer.singleShot(0, self._restore_done)
+            return
+        m = re.match(r"EL: ([0-9A-Fa-f]{4}) ok$", line)
+        if not m:
+            return
+        r["i"] += 1
+        sent = min(r["i"] * SETTINGS_BACKUP_LINE, r["n"])
+        if int(m.group(1), 16) != sent:
+            self._bak_timer.stop()
+            self._rst = None
+            self.worker.send("EL END 0 0")       # closes the record on the board
+            self._later(QMessageBox.warning, "Restore settings",
+                        "The board lost a line; nothing was written. Try again.")
+            return
+        self._bak_timer.start(3000)
+        self.worker.send(r["lines"][r["i"]] if r["i"] < len(r["lines"]) else r["end"])
+
+    def _restore_done(self):
+        """After `EL: restored`: offer the restart, then read the board again.
+        With RB the read waits for the start-up that follows (the reset is seen,
+        or the USB port comes back and is connected again); without it, for the
+        recall's own lines to be over."""
+        if QMessageBox.question(
+                self, "Restore settings",
+                "Restored and recalled.\n\nRestart the board now (RB), so that "
+                "it starts cleanly from the restored settings?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                ) == QMessageBox.StandardButton.Yes:
+            self.worker.send("RB")
+        else:
+            self._arm_read()
+
+    def _backup_timeout(self):
+        what = "Backup settings" if self._bak_lines is not None else "Restore settings"
+        self._bak_lines = None
+        self._rst = None
+        QMessageBox.warning(
+            self, what,
+            "No answer from the board. The EB and EL commands need firmware\n"
+            "build 72 or later (released as v1.10); nothing was written.")
+
     def confirm_send(self, cmd, question):
         r = QMessageBox.question(self, "Confirm", question,
                                  QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
@@ -2171,19 +4450,50 @@ class GpsdoTuner(QMainWindow):
         self.connect_btn.setText("Disconnect" if ok else "Connect")
         if ok:
             # Pull the FULL device state so every panel starts populated, not just
-            # the LTIC/FA tabs. Commands are spaced out with staggered timers so
-            # the replies don't collide on the UART or overrun the RX buffer.
+            # the LTIC/FA tabs - once the board has finished starting.
+            self._arm_read()
+        else:
+            self._stop_read()
+
+    def _arm_read(self):
+        """Read every parameter once the board has finished starting
+        (StartupGate). A read already under way is dropped: it would reach a
+        board that has just started again."""
+        self._stop_read()
+        self._gate.arm(time.monotonic())
+        self._gate_timer.start()
+
+    def _stop_read(self):
+        self._gate.disarm()
+        self._gate_timer.stop()
+        self._sweep.clear()
+        self._sweep_timer.stop()
+
+    def _gate_tick(self):
+        if self._gate.due(time.monotonic()):
+            self._gate.disarm()
+            self._gate_timer.stop()
             self._read_all_params()
+
+    def _sweep_next(self):
+        if not self.worker.isRunning():
+            self._sweep.clear()
+        if self._sweep:
+            self.worker.send(self._sweep.popleft())
+        if not self._sweep:
+            self._sweep_timer.stop()
 
     def _read_all_params(self):
         """Query every parameter group the panels display, spaced over time.
         LL (LTIC algo 10), FA (damping), LP n (PID for each algo 3-9), the algo 11
         Lars params, the algo 12 multi-level scalars, and LL again for the
-        calibration fields (which share LL)."""
+        calibration fields (which share LL); SPAN for the span box beside
+        them (build 72)."""
         seq = []
         seq.append("V")                  # firmware version — checked against TOOL_VERSION
         seq.append("DV")                 # volts at full code, for the Vcmd plot
         seq.append("LL")                 # LTIC algo 10 + calibration fields
+        seq.append("SPAN")               # the span jumper and each position's CT
         seq.append("FA")                 # FA damping
         for n in range(3, 10):           # PID algos 3-9, one reply block each
             seq.append(f"LP {n}")
@@ -2194,10 +4504,17 @@ class GpsdoTuner(QMainWindow):
         # "lim[n]=..." lines either way. Without this the table showed zeros
         # until somebody pressed Read all by hand.
         seq.append("ML")
+        # Algorithm 13's settings and state, for its page on the LTIC tab.
+        seq.append("KL")
+        # The receiver report, for the GNSS tab (build 72).
+        seq.append("GI")
+        self._gn_fill = True
         # 150 ms between commands keeps the link unsaturated; the whole sweep
-        # finishes in ~3 s, after which the panels reflect the device.
-        for i, cmd in enumerate(seq):
-            QTimer.singleShot(300 + i * 150, lambda c=cmd: self.worker.send(c))
+        # finishes in ~4 s, after which the panels reflect the device. From a
+        # queue, so that a reset in the middle of it can drop the rest.
+        self._sweep = deque(seq)
+        self.monitor.append("*** reading the board's parameters")
+        self._sweep_timer.start()
 
     def on_line(self, line):
         """Entry point for every received line.
@@ -2263,6 +4580,40 @@ class GpsdoTuner(QMainWindow):
             self._fw_build = self._fw_crc = ""
             self._fw_match = True
 
+        # When to read the board's parameters (StartupGate). A reset seen while
+        # connected - over Bluetooth or a UART adapter the link survives one,
+        # and RB is one - means another start-up, and perhaps other settings:
+        # the read is armed again, to wait for that start-up to be over.
+        if StartupGate.is_boot(line):
+            self._arm_read()
+        else:
+            self._gate.feed(line, time.monotonic())
+
+        # The firmware's flash check at boot (build 72) stopped the board: the
+        # program in its flash is not the one that was uploaded. It says so
+        # every 15 s on the console, which here is the Raw monitor tab - easy
+        # not to see while the plots simply stay still. Once per session, and
+        # after this handler returns, so the line still reaches the monitor.
+        if "FLASH CHECK FAILED" in line and not getattr(self, "_flash_warned", False):
+            self._flash_warned = True
+            QTimer.singleShot(0, lambda: QMessageBox.critical(
+                self, "Flash check failed",
+                "The board has stopped at boot: the program in its flash is not\n"
+                "the one that was uploaded (a flash fault, or something wrote\n"
+                "over it).\n\n"
+                "Upload the firmware again. An upload leaves the settings in\n"
+                "sector 7 as they are.\n\n"
+                "The Raw monitor has the details. Typing RUN there starts the\n"
+                "firmware anyway, at your own risk."))
+
+        # A settings backup or restore in progress takes its own lines first;
+        # they still go on to the monitor and the log below.
+        s = line.strip()
+        if self._bak_lines is not None and s.startswith("EB"):
+            self._backup_line(s)
+        elif self._rst is not None and s.startswith("EL:"):
+            self._restore_line(s)
+
         if self._logfile is not None:
             try:
                 # Only the file is redacted. The monitor below and every plot
@@ -2307,6 +4658,16 @@ class GpsdoTuner(QMainWindow):
             sb = self.monitor.verticalScrollBar()
             sb.setValue(sb.maximum())
 
+        # The Calibration tab's span box (build 72): the span report, from SPAN
+        # or the DAC report. Its lines are its own - the GNSS report's window
+        # and KL's take every indented line for a moment after their first,
+        # and the read at connect sends SPAN among them.
+        if not self._span_line(line):
+            # The GNSS tab (build 72): the receiver report, a restart, the sky.
+            self._gnss_line(line)
+            # The LTIC tab's algo-13 page (build 72): KL, and KR / KQ / KT / KC / KF.
+            self._kalman_line(line)
+
         # live numeric fields
         #
         # ONE TIME SAMPLE PER TELEMETRY SECOND, not one per line that happened to
@@ -2325,6 +4686,16 @@ class GpsdoTuner(QMainWindow):
         # coincidence.
         if line.startswith("Up:"):
             self.tbuf.append(time.time() - self.t0)
+            self._rd_mode = False
+        elif not self._rd_mode and is_tab_report(line):
+            # THE BOARD IS IN RD. Its reports keep coming, so nothing else here
+            # would ever say why the plots stay empty. Nothing is sent back: RD
+            # may be wanted, by a logger on the other port. The next Up: line
+            # clears this, and the state word comes back with that block.
+            self._rd_mode = True
+            self.last_state = "RD"
+            self.state_lbl.setText("state: RD  (tab-delimited report - type RH for the plots)")
+            self.state_lbl.setStyleSheet("font-weight: bold; color: #c62828;")
         for field in ("Vphase", "Vctl", "dph", "PWM", "drift", "damp", "qErr",
                       "scale", "phase", "ph", "level", "corr", "arm", "sig", "zc",
                       # CPU load, appended to the sensor line by the firmware.
@@ -2360,8 +4731,8 @@ class GpsdoTuner(QMainWindow):
             self.last_state = st
             hint = self.parser.STATE_HINT.get(st, "")
             self.state_lbl.setText(f"state: {st or '-'}" + (f"  ({hint})" if hint else ""))
-            # RAILS is the one state that asks for the operator: in red.
-            self.state_lbl.setStyleSheet("font-weight: bold;" + (" color: #c62828;" if st == "RAILS" else ""))
+            # RAILS asks for the operator, and TEST says nothing steers: in red.
+            self.state_lbl.setStyleSheet("font-weight: bold;" + (" color: #c62828;" if st in ("RAILS", "TEST") else ""))
 
         # Track the active algorithm from the Learn line so the LTIC tab can show
         # the algo-10 stage PID or the algo-11 Lars params as appropriate. The
@@ -2376,10 +4747,11 @@ class GpsdoTuner(QMainWindow):
         elif st == "DPLL":
             self._set_active_algo(10)
 
-        # Read-back blocks arrive one field per line, so accumulate them into a
-        # buffer from the header until the block ends, then parse the whole thing.
-        # The LL block starts at "LTIC ... parameters:" and ends at "state=";
-        # the LP block is the "Algo N" line plus its Ki/Kd/IL followers.
+        # Read-back blocks are accumulated from the header until the block ends,
+        # then parsed whole. The LL block starts at "LTIC ... parameters:" and
+        # ends at "state="; the LP block is the "Algo N" line - the whole PID
+        # on it from build 72, plus Ki/Kd/IL followers from older firmware,
+        # which ended a line after every number.
         if "parameters:" in line and "LTIC" in line:
             self._ll_buf = [line]
             self._ll_active = True
@@ -2390,7 +4762,13 @@ class GpsdoTuner(QMainWindow):
                 self._ll_active = False
                 self._absorb_ll_block("\n".join(self._ll_buf))
             return
+        if self._pid_extra_line(line):
+            return
         if line.strip().startswith("Algo ") and "Kp=" in line:
+            if "IL=" in line:                  # build 72 on: all on this line
+                self._lp_active = False
+                self._absorb_lp_block(line)
+                return
             self._lp_buf = [line]
             self._lp_active = True
             return
@@ -2523,10 +4901,8 @@ class GpsdoTuner(QMainWindow):
     def _absorb_lp_block(self, block):
         """Populate the PID panel from a full 'Algo N ...' block."""
         algo, vals = self.parser.parse_lp(block)
-        if vals and str(algo) == self.pid_algo.currentText():
-            for k in ("Kp", "Ki", "Kd", "IL"):
-                if k in self.pid_boxes and k in vals:
-                    self.pid_boxes[k].setValue(vals[k])
+        if vals:
+            self._pid_store(algo, vals)
 
     # ---- gpsdo_tz_table.h generation ------------------------------------------
     # Absorbed from the former tools/gen_tz_table.py so the tuner is the only
@@ -3057,17 +5433,18 @@ class GpsdoTuner(QMainWindow):
         instead of being dragged back to t0. The curves are drawn with
         connect="finite", so a NaN is a gap rather than a line to nowhere.
         """
-        target = len(self.tbuf)
+        # Samples GIVEN, not held: len() stops at MAXPTS, so a week into a
+        # session it made every new sample look like one already held and the
+        # plots froze while the axis ran on (build 72). See RingBuffer.
+        target = self.tbuf.total
         if target == 0:
             return                       # nothing yet to hang a sample on
         buf = self.data[name]
-        n = len(buf)
+        n = buf.total
         if n >= target:
             return                       # already have this tick; keep the first
         if n < target - 1:
-            nan = float("nan")
-            for _ in range(target - 1 - n):
-                buf.append(nan)
+            buf.pad(target - 1 - n, float("nan"))
         buf.append(value)
 
     def refresh_plots(self):
@@ -3340,11 +5717,20 @@ def main():
     app = QApplication(sys.argv)
     _minimise_spawned_console()
 
+    # Light or dark, as chosen last time (build 72) - before the window, whose
+    # colours are taken as it is built.
+    theme = ThemeKeeper(app)
+    try:
+        theme.apply(str(tuner_settings().value("theme", "Auto")))
+    except Exception:
+        theme.apply("Auto")
+
     # The main window goes up first and maximised, with the splash laid over it,
     # so the animation plays against the console it is introducing rather than
     # against the desktop — and there is no jarring resize when it clears.
-    win = GpsdoTuner()
+    win = GpsdoTuner(theme)
     win.showMaximized()
+    set_dark_title_bar(win, theme.dark)
 
     def splash_done():
         win.raise_()

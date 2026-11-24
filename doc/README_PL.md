@@ -1,4 +1,4 @@
-# GPSDO v1.08.71rt
+# GPSDO v1.10.73rt
 
 [English](README_EN.md) | **Polski** | [Español](README_ES.md)
 
@@ -80,8 +80,8 @@ w długim okresie, przy zachowaniu krótkookresowej stabilności OCXO.
 
 1. OCXO generuje sygnał 10 MHz podawany na wejście TIM2 ETR (PA15).
    Licznik TIM2 (32-bitowy) zlicza takty OCXO w sposób ciągły.
-2. Sygnał 1PPS z GPS wyzwala przerwanie capture na TIM3 (PB10).
-   ISR odczytuje bieżącą wartość TIM2 — różnica dwóch kolejnych capture
+2. Sygnał 1PPS z GPS wyzwala capture na TIM2 CH3 (PB10).
+   ISR odczytuje zatrzaśniętą wartość TIM2 — różnica dwóch kolejnych capture
    daje liczbę taktów OCXO w dokładnie jednej sekundzie GPS.
 3. Pomiar jest uśredniany w oknie 10 s, 100 s, 1000 s i 10000 s za pomocą
    pierścieniowego bufora kołowego (20000 próbek).
@@ -206,7 +206,7 @@ Rząd 7: PWM:40908 hit H          ← PWM + trend + holdover (H/A blink)
 ```
 
 Sygnalizacja holdovera na rzędzie 7: `H` (ręczny) lub `A` (automatyczny, utrata
-fixa albo 1PPS).
+fixa albo 1PPS); w trybie testowym (`TEST`, build 72) miga tam `T`.
 
 ---
 
@@ -232,7 +232,8 @@ Linia 2 przełącza się co `LCD_LINE2_SWITCH_SECS` sekund:
 | 4 | INA219 | `INA:12.05V   250mA` |
 | 5 | BMP280 | `BMP:23.4C 1013.2hPa` |
 
-Holdover na linii 3: `[H]` (ręczny) lub `[A]` (automatyczny) — blink 500 ms.
+Holdover na linii 3: `[H]` (ręczny) lub `[A]` (automatyczny) — blink 500 ms;
+`TST` w trybie testowym (`TEST`, build 72).
 
 ---
 
@@ -255,7 +256,7 @@ sposób renderowania tekstu, a ta różnica jest na tyle duża, że ma znaczenie
 
 ```
  ┌──────────────────────────────────────────────────┐
- │ GPSDO v1.08.71rt                LMT 14:32:45 Pon │   nagłówek: wersja + czas lokalny
+ │ GPSDO v1.10.73rt                LMT 14:32:45 Pon │   nagłówek: wersja + czas lokalny
  │                                                  │
  │          1 0 0 0 0 0 0 0 . 0 0 0 0  H z          │   częstotliwość, duży font
  │                                                  │
@@ -350,9 +351,9 @@ połączeniach poniżej.
 │                                            │
 ├────────────────────────────────────────────┤
 │ UTC: 12:32:45 Thu    │ Sat:  9 HDOP: 0.90  │
-│ DATE: 11/06/2026     │ Lat: 52.123456      │
-│ Uptime: 000d 02:15:33│ Lon: 23.123456      │
-│ Algo: 5 hit          │ Alt:  175m          │
+│ DATE: 11/06/2026     │ Lat: 51.477811      │
+│ Uptime: 000d 02:15:33│ Lon: -0.001475      │
+│ Algo: 5 hit          │ Alt:  47m           │
 │ PWM:44653 Vct:1.970V │ INA: 12.050V 250mA  │
 ├──────────────────────┼─────────────────────┤
 │ BMP: 23.40C 1013.2hPa│ AHT: 22.10C 45.3%rH │
@@ -367,12 +368,13 @@ połączeniach poniżej.
 | Element | Kolor | Znaczenie |
 |---------|-------|-----------|
 | Częstotliwość | zielony | zablokowany — najlepsza średnia w granicach 1e-10 (10000s) lub 1e-9 (1000s) od 10 MHz |
-| Częstotliwość | biały | korygowanie |
+| Częstotliwość | biały | korygowanie albo tryb testowy (`TEST`) |
 | Częstotliwość | pomarańczowy | holdover |
 | Częstotliwość | czerwony | brak sygnału |
 | Pasek statusu | zielony | dyscyplinowany, fix OK |
 | Pasek statusu | pomarańczowy | holdover ręczny |
 | Pasek statusu | czerwony | auto-holdover (utrata fixa albo 1PPS) / oczekiwanie na fix |
+| Pasek statusu | magenta | tryb testowy (`TEST`, build 72): pętla wyłączona, więc częstotliwość nigdy nie jest zielona |
 
 Aktualizacje są selektywne — każda komórka wartości pamięta poprzedni
 tekst i jest przerysowywana tylko przy zmianie, minimalizując ruch SPI
@@ -526,8 +528,12 @@ ILI9341 (320×240), ST7789 (240×320), ILI9488 (480×320). Aby dołączyć swój
 
 Obsługiwane są dwa małe moduły 7-segmentowe. Oba pokazują czas, respektują
 ustawienie `LT` (UTC albo czas lokalny) i migają dwukropkiem, żeby zatrzymany
-wyświetlacz rzucał się w oczy. Żaden nie pokazuje stanu GPSDO — istnieją po to,
-by urządzenie było użytecznym zegarem w trakcie dyscyplinowania.
+wyświetlacz rzucał się w oczy. Poza czasem pokazują tylko kreski przy starcie,
+`oooo` bez fixa, `tESt` w trybie testowym (`TEST`, build 72), a gdy trwa jakaś
+procedura, jej nazwę z animacją na czwartej cyfrze (build 73): `OuP` w trakcie
+nagrzewania OCXO, `Sur` w trakcie survey-in, `CAL`, `Ctu` i `LC` w trakcie
+kalibracji `C`, `CT` i `LC` — istnieją po to, by urządzenie było użytecznym
+zegarem w trakcie dyscyplinowania.
 
 ### HT16K33 — 4 cyfry, I2C
 
@@ -549,13 +555,14 @@ wychodzi od razu.
  │  1 4 : 3 2     │   wersja 4-cyfrowa: HH:MM
  └────────────────┘
  ┌────────────────────┐
- │  1 4 : 3 2 : 4 5   │   wersja 6-cyfrowa: HH:MM:SS
+ │  1 4 . 3 2 . 4 5   │   wersja 6-cyfrowa: HH.MM.SS
  └────────────────────┘
 ```
 
 Używa własnych pinów CLK/DIO, nie I2C. `GPSDO_TM1637` wybiera wariant
 4-cyfrowy, `GPSDO_TM1637_6` sześciocyfrowy. Dwukropek miga na parzystych
-sekundach.
+sekundach; moduł sześciocyfrowy, dla którego napisano firmware, zamiast
+dwukropka ma kropki dziesiętne i migają kropki po godzinach i po minutach.
 
 > **TM1637 i LCD 20×4 nie mogą pracować jednocześnie** — rywalizują o te same
 > piny. Wybierz jeden przy kompilacji.
@@ -566,7 +573,7 @@ sekundach.
 
 | LED | Pin | Funkcja |
 |-----|-----|---------|
-| Niebieska (wbudowana) | PC13 | Mruga co 1PPS — sygnał życia |
+| Niebieska (wbudowana) | PC13 | Sygnalizacja pracy — miga raz na sekundę, dopóki działa firmware (timer 2 Hz, nie 1PPS); szybkie miganie = błąd firmware'u albo nieudane sprawdzenie flasha przy starcie, przyczyna w konsoli szeregowej |
 | Żółta | PB8 | Patrz tabela stanów poniżej |
 
 **LED żółta — maszyna stanów:**
@@ -626,12 +633,19 @@ Gdy GPS traci odniesienie podczas normalnej pracy (np. odłączenie anteny):
 
 1. `vControlTask` widzi, że znika fix (`pos_valid: true→false`) albo że przez
    10 s nie ma 1PPS, choć fix jest nadal zgłaszany (build 68 — odbiornik
-   timingowy w Time Mode trzyma swoją stałą pozycję jako ważną bez sygnału)
+   timingowy w Time Mode trzyma swoją stałą pozycję jako ważną bez sygnału),
+   albo — od buildu 72, jeśli wybrano to przez `GI` — odbiornik zgłasza
+   rozwartą lub zwartą antenę, krytyczne zakłócenia albo spoofera
 2. Automatycznie ustawia `holdover_mode=true`, `holdover_auto=true`
-3. PWM zostaje zamrożony na ostatniej wartości — OCXO pracuje swobodnie
+3. PWM zostaje zamrożony na ostatniej wartości — OCXO pracuje swobodnie. Od
+   buildu 72, na algorytmach 10–13, prowadzi go zamiast tego model holdoveru
+   — domyślnie (`HM 1`) wtedy, gdy nauczy się 24 h w locku, a jego własne
+   wirtualne holdovery pokonają zamrożony DAC (`HM`; podręcznik, Część 4.7)
 4. LED żółta pulsuje szybko (200 ms), wyświetlacze pokazują `A` (blink)
-5. Gdy fix wraca razem z 10 s nieprzerwanych impulsów: automatyczne wyłączenie
-   holdovera, powrót do `ON` (przed buildem 68 kończył go pierwszy ważny fix)
+5. Gdy fix wraca razem z 10 s nieprzerwanych impulsów — po usterce z `GI`
+   10 s bez usterki, która liczy się do minuty po ostatnim raporcie
+   odbiornika: automatyczne wyłączenie holdovera, powrót do `ON` (przed
+   buildem 68 kończył go pierwszy ważny fix)
 
 Ręczna komenda `MH` ustawia holdover niezależnie (sygnalizowany jako `H`).
 Utrata odniesienia w jego trakcie jest ogłaszana (`… — manual holdover kept`)
@@ -644,8 +658,13 @@ ręczny, jak i automatyczny).
 ## Komendy CLI (Serial / Bluetooth)
 
 Połączenie: 115200 Bd (USB) lub 57600 Bd (Bluetooth HC-06, `GPSDO_BLUETOOTH`).
+HC-06 wychodzi z fabryki z prędkością 9600: przestaw go raz na 57600 komendą
+`AT+BAUD7` (podręcznik, 1.7), inaczej telefon pokaże nieczytelne znaki.
 Komendy zakończone `\r\n` lub `\n`. Nazwy komend są **niewrażliwe na wielkość
 liter** (`LA`, `la` i `La` są równoważne), więc działa dowolna wielkość liter.
+
+Wszystkie komendy po jednej w wierszu, razem z komunikatami i tym, co pokazują
+diody LED, zebrano w ściądze w podręczniku (Aneks E).
 
 ### Ogólne
 
@@ -658,7 +677,7 @@ liter** (`LA`, `la` i `La` są równoważne), więc działa dowolna wielkość l
 | `CT` | Kalibracja + auto-strojenie: pomiar K, wyliczenie PID dla algo 3-9 (+ LTIC 10 & 11; auto-save) |
 | `T [baud]` | Tunel GPS na USB dla u-center — czysty dwukierunkowy NMEA/UBX (telemetria na Bluetooth jeśli jest, inaczej wyciszona); opcjonalny baud UART GPS, zachowany po wyjściu; wyłącza się po 300 s |
 | `SP <n>` | Ustaw PWM DAC bezpośrednio (1–65535), omija algorytm |
-| `DAC` | Wyjście napięcia sterującego: ścieżka, kod 24/16-bitowy i dokładny, zmierzone Vctl, wielkość kroku w µHz i df/f (liczby w Hz wymagają `CT`) |
+| `DAC [PWM\|DITH\|EXT]` | Wyjście napięcia sterującego: ścieżka, kod 24/16-bitowy i dokładny, zmierzone Vctl, wielkość kroku w µHz i df/f (liczby w Hz wymagają `CT`); z argumentem — ścieżka, którą zapisuje firmware (`ES ALGO` ją zachowuje) |
 | `SPAN [CLR FULL\|REDUCED]` | Zworka zakresu EFC na PB14 (`GPSDO_SPAN_SENSE`): pozycja, w której jest, i kalibracja `CT` każdej pozycji (K i zero) — jedna na zakres, przełączana i przeliczana, gdy zworka się przestawi; `CLR` zapomina jedną |
 | `RH` | Tryb raportowania: czytelny (domyślny) |
 | `RD` | Tryb raportowania: rozdzielany tabulatorem |
@@ -673,8 +692,23 @@ liter** (`LA`, `la` i `La` są równoważne), więc działa dowolna wielkość l
 |---------|------|
 | `MH` | Włącz tryb holdover (ręczny) |
 | `MD` | Włącz tryb dyscyplinowany |
-| `LA [0-12]` | Wybierz / pokaż algorytm sterowania |
+| `TEST [ON\|OFF]` | Tryb testowy: pętla wyłączona, DAC ręcznie (`SP`, `up`/`dp`), nic nie jest zapisywane we flashu; `TEST OFF` przywraca kod (build 72) |
+| `LA [0-13]` | Wybierz / pokaż algorytm sterowania |
 | `AP` | Uzbrój picDIV — zatrzymuje wyjście na 1,0–1,2 s, resynchronizuje z GPS 1PPS |
+
+### Model holdoveru i odbiornik (build 72)
+
+| Komenda | Opis |
+|---------|------|
+| `HM [0\|1\|2]` | Model holdoveru: raport; sterowanie wyłączone / auto (domyślnie) / włączone. `HM X BMP\|AHT\|INA\|LM75\|OFF`, `HM P 0\|1`, `HM A 0\|1`, `HM TAU min`, `HM MEM h`, `HM RESET` |
+| `GI [0\|ALL\|ANT JAM SPOOF]` | Raport integralności GNSS; które usterki uruchamiają holdover (domyślnie: tylko raport) |
+| `GE [st\|OFF]` / `GC [dBHz\|OFF]` | Maska elewacji / próg C/N0 satelity w odbiorniku |
+| `CD [ns [user_ns]\|OFF]` | Opóźnienie kabla antenowego i opóźnienie użytkownika (przesuwają PPS) |
+| `GNSS [lista\|OFF]` | Konstelacje: dowolne z `GPS GAL GLO BDS QZSS SBAS` (GPS zostaje zawsze; nie na LEA-6T) |
+| `GR [HOT\|WARM\|COLD]` | Restart odbiornika (UBX-CFG-RST) i ponowna konfiguracja: jak przy starcie, potem `GE GC CD GNSS`, potem nowy survey-in; w tym czasie pętla jest w holdoverze. Robione samoczynnie, bez resetu, gdy odbiornik stracił ustawienia (build 72) |
+
+Ustawienia zapisują się same (`ES HM`, `ES GNSS`). Do odbiornika nic nie jest
+zapisywane, jeśli nie zostało ustawione.
 
 ### Dostrajanie algorytmów
 
@@ -698,7 +732,8 @@ liter** (`LA`, `la` i `La` są równoważne), więc działa dowolna wielkość l
 | `TZ [strefa]` | Strefa z DST — `TZ Adelaide` lub reguła POSIX. Zob. `H TZ` |
 | `PO [f]` | Pokaż / ustaw offset ciśnienia |
 | `AO [f]` | Pokaż / ustaw offset wysokości |
-| `SV [0\|1]` | Survey-in / Time Mode na module czasowym (zapis przez `ES`, działa od następnego startu) |
+| `SV [0\|1]` | Survey-in / Time Mode na module czasowym (zapisuje się samo; działa od następnego survey-in: `GR` albo startu) |
+| `SVT [s\|DEF]` / `SVA [m\|DEF]` | Minimalny czas survey-in (10–86400 s) / próg dokładności (0,01–100 m); `DEF` = wartość z kompilacji (zapisują się same; od następnego survey-in) |
 
 ### Strefy czasowe
 
@@ -826,11 +861,11 @@ częstotliwością, detektor fazy ślepy), **PLL** (prowadzenie fazą) i **LOCK*
 | `LD [v]` | Tłumienie |
 | `LTC [s]` | Stała czasowa pętli, 1..600 s |
 | `LFD [n]` | Dzielnik filtra — stała filtra wstępnego to `LTC / n` |
-| `LTO [adc]` | Offset TIC: cel fazowy w jednostkach ADC |
+| `LTO [V]` | Offset TIC: cel fazowy, w woltach (0..3,300; ustawienia przechowują jednostki ADC) |
 | `LPL [ns]` | Granica fazy locka — szerokość okna |
 | `LPF [n]` | Współczynnik locka: okno musi się utrzymać przez `LPF × LTC` sekund |
 | `LTK [v]` | Feed-forward współczynnika temperaturowego (0 = wyłączony) |
-| `LTR [adc]` | Odniesienie temperatury, jednostki ADC |
+| `LTR [V]` | Odniesienie temperatury, w woltach (0..3,300) |
 
 Żadna z nich nie zapisuje się automatycznie; `ES LTIC` zapisuje je razem z
 parametrami algorytmu 10.
@@ -1012,7 +1047,7 @@ błędnie odczytany, a płytka wstaje na wartościach domyślnych.
 
 | Komenda | Działanie |
 |---------|-----------|
-| `ES [grupa]` | Zapisz wszystko albo jedną grupę: `TZ` / `PID` / `LTIC` / `FLAGS` / `ALGO` / `PO` |
+| `ES [grupa]` | Zapisz wszystko albo jedną grupę: `TZ` / `PID` / `LTIC` / `FLAGS` / `ALGO` / `PO` / `HM` / `GNSS` |
 | `ER` | Odczytaj ustawienia z pierścienia |
 | `EE` | Skasuj ustawienia — powrót do domyślnych |
 | `EW` | Zużycie flasha: cykle kasowania i użyte sloty |
@@ -1105,8 +1140,10 @@ survey-in jest niezależna).
 Przy każdym starcie odbiornik wykonuje **survey-in**: uśrednia pozycję
 anteny, po czym przechodzi w tryb **time-only** o stałej pozycji. Daje to
 wyraźnie czystszy 1PPS — timing jednosatelitarny bez szumu nawigacyjnego —
-co bezpośrednio poprawia stabilność fazy. Survey-in kończy się, gdy
-osiągnięty zostanie minimalny czas **lub** próg dokładności.
+co bezpośrednio poprawia stabilność fazy. Survey-in kończy się, gdy osiągnięte
+zostaną oba: minimalny czas **i** próg dokładności. Obowiązują dwie powyższe
+wartości z kompilacji, dopóki `SVT` i `SVA` nie ustawią innych (build 72), od
+następnego survey-in; `GR` restartuje odbiornik i go rozpoczyna.
 
 Postęp jest pokazywany na wszystkich wyświetlaczach jako
 `SVIN <sekundy> <dokładność>m`. Pozycja jest nadal nadawana w NMEA przez
@@ -1130,6 +1167,24 @@ surową wartość do wykresów.
 
 Gdy żadna opcja nie jest zdefiniowana, moduły NEO używają dotychczasowej
 ścieżki stationary mode bez zmian.
+
+### Integralność i ustawienia odbiornika (build 72)
+
+Co 10 s firmware czyta nadzór anteny odbiornika, monitor zakłóceń i detektor
+spoofingu (`MON-HW`, `MON-RF` na ZED-F9T, `NAV-STATUS`); `GI` je raportuje, a z
+`GI ANT JAM SPOOF` usterka uruchamia holdover tak jak utrata fixa. Można
+ustawić maskę elewacji (`GE`), próg C/N0 satelity (`GC`), opóźnienie kabla
+(`CD`) i konstelacje (`GNSS`): przez `CFG-NAV5` / `CFG-NAVX5` / `CFG-TP5` /
+`CFG-GNSS` na LEA-6T albo M8T, odczytane, zmienione i zapisane z powrotem
+(`CFG-GNSS`, a więc `GNSS`, tylko na M8T: LEA-6T go nie ma), a przez
+`CFG-VALSET` na ZED-F9T, który tamtych odmawia. Nic nie jest zapisywane bez
+ustawienia; ustawione trafia do RAM odbiornika i ponownie przy każdym starcie,
+a `OFF` przywraca to, co odbiornik miał. Odbiornik, który przy starcie nie
+przyjął żadnej komendy UBX (klon albo brak odpowiedzi na próbę prędkości), nie
+dostaje nic. `GI` podaje też, czym jest odbiornik (`MON-VER`: model, firmware,
+protokół), a `GR` restartuje go — kontrolowanym resetem programowym —
+i konfiguruje od nowa jak przy starcie, a pętla jest w tym czasie w holdoverze.
+Szczegóły w podręczniku, Część 4.8.
 
 ---
 
@@ -1276,7 +1331,7 @@ tablicę zapisaną ręcznie.
 | `MF [0-3]` | Skąd biorą się limity, niezależnie od `MG`: 0 śledź `MG`, 1 tablica zapisana, 2 formuła sigma, 3 mierzone |
 | `MFT [s]` | Tylko `MF 3`: docelowy odstęp w sekundach między korekcjami wywołanymi samym szumem (domyślnie 3600) |
 | `ML` | Lista wzmocnienia, poziomu wymuszenia, zmierzonego szumu i wszystkich granic |
-| `ES ALGO12` | Zapis bloku do flash ringu |
+| `ES ALGO` | Zapis bloku do flash ringu (razem z resztą grupy algorytmu) |
 
 ### Niedostrojony — i dlaczego
 
@@ -1382,7 +1437,7 @@ konstrukcji do wartości 24-bitowej. Odtwarzanie jej nie może dryfować.
 
 Ten sam pin co zwykły PWM — **PB9, TIM4 CH4** — więc dotychczasowy filtr i
 okablowanie zostają bez zmian. TIM4_UP steruje DMA1 Stream 6 Channel 2; takt 2 Hz
-jest na TIM9, a łańcuch 1PPS na TIM2/TIM3, więc nic innego nie jest ruszane. Dwa
+jest na TIM9, a łańcuch 1PPS na TIM2, więc nic innego nie jest ruszane. Dwa
 bufory w sprzętowym trybie double-buffer sprawiają, że zmiana wartości nigdy nie
 daje glitcha na pinie — i oba są przepisywane przy każdym zapisie: wypełnienie
 tylko jednego zostawia drugi odtwarzający poprzedni kod aż do następnego zapisu,
@@ -1393,8 +1448,8 @@ wyłączone, dopóki ścieżka wyjściowa nie została sprawdzona. Zakomentowani
 `GPSDO_PWM_DITHER` wraca do zwykłego PWM 16-bitowego; pin, filtr i okablowanie są
 w obu przypadkach te same, więc poza płytką nic się nie zmienia. Wymaga
 `configUSE_MUTEXES` i `INCLUDE_xTaskGetSchedulerState`, które ten projekt ustawia
-teraz jawnie. Wzajemnie wyklucza się z `GPSDO_DAC_EXT` — włączenie obu jest
-błędem kompilacji, bo oba sterują napięciem sterującym.
+teraz jawnie. Kompiluje się razem z `GPSDO_DAC_EXT`: komenda `DAC` wybiera,
+która ścieżka podaje napięcie sterujące (zob. niżej Zewnętrzny przetwornik SPI).
 
 ### Co pętla robi z dolnymi 8 bitami
 
@@ -1411,33 +1466,39 @@ ułamek już przez samo wywołanie `gpsdo_dac_write16()`. Powyżej tej warstwy n
 zmieniło się nic: wyświetlacze, linia telemetrii, flash ring i blok ustawień
 nadal widzą zwykły kod 16-bitowy.
 
-Komenda `DAC` pokazuje, która ścieżka jest wkompilowana, kod we wszystkich trzech
-ujęciach oraz wielkość kroku w µHz i w częściach ułamkowych. Kod 24-bitowy
-niebędący wielokrotnością 256 jest dowodem na to, że pinem steruje ścieżka
-precyzyjna. Liczby kroku wymagają wzmocnienia obiektu z `CT`; bez niego komenda to
-mówi, zamiast drukować liczbę z wartości domyślnej.
+Komenda `DAC` pokazuje, która ścieżka jest aktywna, a które są wkompilowane, kod
+we wszystkich trzech ujęciach oraz wielkość kroku w µHz i w częściach
+ułamkowych. Kod 24-bitowy niebędący wielokrotnością 256 jest dowodem na to, że
+pinem steruje ścieżka precyzyjna. Liczby kroku wymagają wzmocnienia obiektu
+z `CT`; bez niego komenda to mówi, zamiast drukować liczbę z wartości domyślnej.
 
 ---
 
-## Zewnętrzny przetwornik SPI — planowany, niezaimplementowany
+## Zewnętrzny przetwornik SPI (AD5680)
 
-`GPSDO_DAC_EXT` przełącza napięcie sterujące z 16-bitowego PWM na zewnętrzny
-przetwornik SPI. Włączenie tego dzisiaj daje celowo błąd kompilacji:
-`gpsdo_dac_ext.cpp` jest zaślepką bez wybranego układu.
-
-PWM daje około 50 µV na krok przy 3,3 V, blisko 2,7×10⁻¹¹ względnie na
-oscylatorze 5,3 Hz/V. Układ 18-bitowy z odniesieniem zaprojektowanym do tego
-zadania osiąga mniej więcej 17 µV, blisko 9×10⁻¹², bez opóźnienia filtru w pętli.
+`GPSDO_DAC_EXT` wkompilowuje trzecią ścieżkę napięcia sterującego: 18-bitowy
+**AD5680** na własnym odniesieniu, ADR4540 o napięciu 4,096 V — 15,6 µV na krok,
+blisko 8,3×10⁻¹² względnie na oscylatorze 5,3 Hz/V, wobec 50 µV i 2,7×10⁻¹¹
+z PWM — bez opóźnienia filtru w pętli.
 
 Sprzętowe SPI nie jest potrzebne ani dostępne — SPI1 należy do TFT, a wszystkie
-piny SPI2 w tej obudowie są zajęte. To nie przeszkadza: DAC zapisuje się raz na
-sekundę, więc programowe kluczowanie kosztuje rzędu mikrosekundy. Proponowane piny
-to PB0, PB2 i PB4, dobrane tak, by ominąć PB6/PB7 — te wyglądają na wolne, ale są
-domyślnymi pinami I2C1, które zajmuje `Wire.begin()`.
+piny SPI2 w tej obudowie są zajęte. To nie przeszkadza: przetwornik zapisuje się
+raz na sekundę, a programowe wysłanie słowa na PB4 (wybór układu), PB0 (zegar)
+i PB2 (dane) trwa około 20 µs przy zamaskowanych przerwaniach. Piny omijają
+PB6/PB7, które wyglądają na wolne, ale są domyślnymi pinami I2C1, zajmowanymi
+przez `Wire.begin()`. PB4 to też linia danych TM1637, więc przy włączonym
+przetworniku TM1637 i generator 2 kHz wypadają z kompilacji; PB2 to BOOT1, więc
+ścieżka danych musi być wolna od rezystorów podciągających.
 
-Wszystkie 23 miejsca, które dawniej zapisywały PWM, przechodzą teraz przez
-`gpsdo_dac_write16()`, więc dodanie układu oznacza wypełnienie jednej funkcji, a
-nie edycję 23 wywołań.
+Kompiluje się razem z `GPSDO_PWM_DITHER`. `DAC PWM|DITH|EXT` wybiera ścieżkę,
+którą zapisuje firmware (`ES ALGO` zachowuje wybór), a zworki na płytce
+decydują, który sygnał trafia do EFC; krok sterowania zapisuje tylko wybraną
+ścieżkę, a gdy aktywny jest `EXT`, pin PWM jest trzymany w stanie niskim.
+24-bitowa komenda pętli jest skalowana na 18-bitowy układ, a nie obcinana, więc
+kod oznacza ten sam ułamek pełnej skali na każdej ścieżce. `DV` i `AV` mówią
+raportowi `DAC`, co znaczy pełny kod i co dzieli napięcie przed ADC (`DV 4.096`
+i `AV 2.00` na płytkach z AD5680). Szczegóły są w podręczniku (Część 7,
+Wyjście), a piny w Aneksie F.
 
 ---
 
@@ -1511,12 +1572,12 @@ kompilatora. Plik jest wykrywany automatycznie; nic nie trzeba włączać.
 | Pin | Funkcja |
 |-----|---------|
 | PA15 | TIM2 ETR — wejście 10 MHz z OCXO |
-| PB10 | TIM3 CH3 — capture 1PPS z GPS |
+| PB10 | TIM2 CH3 — capture 1PPS z GPS |
 | PB9 | PWM DAC — sterowanie Vctl (16-bit) |
 | PB1 | ADC — pomiar Vctl |
 | PA0 | ADC — pomiar Vcc/2 |
 | PB8 | LED żółta — sygnalizacja fixa/holdovera |
-| PC13 | LED niebieska — blink 1PPS |
+| PC13 | LED niebieska — sygnalizacja pracy (timer 2 Hz) |
 | PB5 | Generator 2 kHz (opcjonalnie) |
 | PB3 | picDIV ARM (opcjonalnie) |
 | PA1 | LTIC Vphase (opcjonalnie) |
@@ -1526,26 +1587,31 @@ kompilatora. Plik jest wykrywany automatycznie; nic nie trzeba włączać.
 | PA5/PA7 | SPI1 SCK/MOSI — wyświetlacz TFT |
 | PB12/PB13/PB15 | TFT D/C, CS, RES |
 
+Pełna lista — z częściami opcjonalnymi, pinami zajętymi przez samego BlackPilla
+i tymi, które tylko wyglądają na wolne — jest w Aneksie F podręcznika.
+
 ---
 
 ## Plany rozwoju
 
-### Planowane
+### Stan: zamrożenie funkcji (v1.10)
 
-**Zewnętrzny przetwornik SPI na napięcie sterujące.** 16-bitowe PWM daje około
-50 µV na krok przy 3,3 V, blisko 2,7×10⁻¹¹ względnie na oscylatorze 5,3 Hz/V.
-Układ 18-bitowy z odniesieniem zaprojektowanym do tego zadania osiąga mniej
-więcej 17 µV, blisko 9×10⁻¹², bez opóźnienia filtru w pętli.
+Firmware uznaje się za dojrzały. Na płytkach autora, po ustabilizowaniu się,
+algorytm 13 trzyma filtrowaną fazę w granicach 1,3–1,7 ns rms względem impulsu
+GPS, a to, co zostaje — własne błądzenie odbiornika, szum detektora fazy,
+oscylator — wyznacza sprzęt, nie prawo sterowania. Od v1.10 wydanie poprawia
+błędy (każdy z testem, który go odtwarza), stroi wartości domyślne według
+pomiarów i pilnuje, by dokumentacja mówiła prawdę. Nowy algorytm czy funkcja
+pojawi się tylko wtedy, gdy pomiar pokaże granicę wyznaczoną przez sam firmware.
+Główna otwarta praca to długie przebiegi, które ocenią model holdoveru (`HM`) na
+kolejnych płytkach — tu potrzeba danych, nie kodu.
 
-Układ jest już wybrany i napisany: **AD5680**, 18 bitów, za zewnętrznym
-REF5045, kluczowany programowo na CS/SCK/MOSI = PB4/PB0/PB2 na PCB Dana
-Wieringa. Sprzętowe SPI nie jest potrzebne ani dostępne — przetwornik zapisuje
-się raz na sekundę, więc programowe kluczowanie kosztuje mikrosekundy.
-`GPSDO_DAC_EXT` go włącza i wyklucza się z `GPSDO_PWM_DITHER`, bo oba sterują
-napięciem kontrolnym. Sterownik kompiluje się i linkuje dla cortex-m4 w
-`tools/hostcheck`; test na sprzęcie należy do Dana. Otwarte zostaje: zakres
-wyjścia względem EFC oscylatora i runtime'owy wybór ścieżki
-`DAC [PWM|DITH|EXT]`, który idzie w parze z płytką ze zworkami.
+**Zewnętrzny przetwornik SPI, kiedyś tu planowany, jest gotowy** — zob.
+Zewnętrzny przetwornik SPI wyżej. AD5680 daje 18 bitów na własnym odniesieniu
+(ADR4540, 4,096 V), 15,6 µV na krok wobec 50 µV z PWM, bez opóźnienia filtru
+w pętli; kompiluje się razem z obiema ścieżkami PWM, `DAC PWM|DITH|EXT` wybiera
+aktywną, a `SPAN` przechowuje kalibrację `CT` dla każdej pozycji zworki zakresu
+EFC.
 
 Warto wiedzieć, gdzie leży użyteczna granica. Przy 24 bitach krok wynosi 197 nV;
 szum termiczny 10 kΩ w paśmie 1 Hz to około 13 nV, więc szum Johnsona nie jest

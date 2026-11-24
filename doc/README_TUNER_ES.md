@@ -2,6 +2,8 @@
 
 [English](README_TUNER_EN.md) | [Polski](README_TUNER_PL.md) | **Español**
 
+📄 PDF: [English](README_TUNER_EN.pdf) · [Polski](README_TUNER_PL.pdf) · [Español](README_TUNER_ES.pdf)
+
 📖 [Inicio del proyecto](../README.md) · [README](README_ES.md) · Manual: [MD](MANUAL_ES.md) · [PDF](MANUAL_ES.pdf)
 
 Una consola de escritorio para ajustar el lazo en vivo y observar lo que hace:
@@ -43,25 +45,25 @@ disponible por si hay que leer un traceback.
 El tuner lleva un `TOOL_VERSION` que sigue la versión de firmware para la que se
 escribió. Al conectar lee la versión de la propia placa y compara:
 
-- **coinciden** — la barra de estado muestra toda la identidad de la placa, en
-  la medida en que la haya ofrecido:
+**Coinciden** — la barra de estado muestra toda la identidad de la placa, en la
+medida en que la haya ofrecido:
 
-  ```
-  connected — firmware v1.08.71rt  2026-10-29 23:34  CRC 8EED4610
-  ```
+```
+connected — firmware v1.10.73rt  2026-11-22 10:59  CRC 6BF4FFFE
+```
 
-  Los tres datos responden a preguntas distintas. La **versión** dice con qué
-  protocolo habla el afinador. El **build** — dentro del nombre desde el build
-  56, `.71rt` (el propio build 56 escribía `-rt56`); un firmware anterior
-  (`v1.07-rtos`) lo envía aparte y la línea
-  muestra `build N` — y la hora de compilación dicen de qué árbol de fuentes
-  salió. El **CRC** dice qué binario está corriendo realmente, y
-  es el único que no puede quedarse obsoleto: la placa lo calcula de su propia
-  flash al arrancar, así que sigue siendo honesto aunque el compilador de Arduino
-  reutilice un objeto y la marca de tiempo no lo refleje. Todo lo que va después
-  de la versión es opcional: un firmware antiguo responde a `V` solo con el
-  nombre y la línea simplemente dice menos.
-- **discrepan** — la barra de estado y el monitor en bruto lo indican
+Los tres datos responden a preguntas distintas. La **versión** dice con qué
+protocolo habla el afinador. El **build** — dentro del nombre desde el build 56,
+`.73rt` (el propio build 56 escribía `-rt56`); un firmware anterior
+(`v1.07-rtos`) lo envía aparte y la línea muestra `build N` — y la hora de
+compilación dicen de qué árbol de fuentes salió. El **CRC** dice qué binario
+está corriendo realmente, y es el único que no puede quedarse obsoleto: la placa
+lo calcula de su propia flash al arrancar, así que sigue siendo honesto aunque
+el compilador de Arduino reutilice un objeto y la marca de tiempo no lo refleje.
+Todo lo que va después de la versión es opcional: un firmware antiguo responde a
+`V` solo con el nombre y la línea simplemente dice menos.
+
+**Discrepan** — la barra de estado y el monitor en bruto lo indican.
 
 Una discrepancia no es fatal y el tuner seguirá hablando con la placa, pero es
 de esperar que algunos campos se lean raro o que se rechacen comandos: un tuner
@@ -74,20 +76,78 @@ placa nunca ha oído. Usa el par que se distribuyó junto.
 
 | Pestaña | Función |
 |---------|---------|
-| **PID algo 3-9** | Kp / Ki / Kd / I_LIMIT para los algoritmos en el dominio de la frecuencia |
-| **LTIC (algo 10)** | PID por etapa del lazo de fase de tres etapas, más la calibración del detector y la ventana de promediado de amortiguación (`FAD` / `FAL`, por etapa) |
-| **LTIC-Lars (algo 11)** | Los parámetros del PI continuo (`LG`, `LD`, `LTC`, …) |
-| **LTIC-MLA (algo 12)** | Los dos escalares (`MG`, `MR`) y los once límites de fase por nivel |
-| **Calibration** | `LC`, `CT` y las constantes del detector |
+| **PID algo 3-9** | Una página por algoritmo, elegido arriba como en la pestaña LTIC (build 72), con su nombre, unas palabras sobre lo que hace y solo los ajustes que admite: Kp / Ki / Kd / I_LIMIT para 3-7, I_LIMIT y los `BC` / `BS` de la mezcla para 8, I_LIMIT y `NS` para 9. Lo que la placa dio al conectar rellena los campos al elegir un algoritmo |
+| **LTIC (algo 10-13)** | Una página por algoritmo, elegido arriba (build 72). 10: PID por etapa del lazo de fase de tres etapas, más la calibración del detector y la ventana de promediado de amortiguación (`FAD` / `FAL`, por etapa); 11: los parámetros del PI continuo (`LG`, `LD`, `LTC`, …); 12: los dos escalares (`MG`, `MR`) y los once límites de fase por nivel; 13: `KR`, `KQ`, `KT`, `KC` y `KF` del filtro de Kalman, y lo que dice `KL`. Elegir una página no envía nada y sigue a la placa cuando esta cambia de algoritmo; **Make active** envía `LA`, tras preguntar |
+| **Calibration** | Las constantes del detector (`LNV`, `LZO`, `LRN`, `LCV`, `LAT`, `LIV`, `LPOL`): Read (`LL`), Save (`ES LTIC`). Debajo, solo de lectura (build 72), el puente de span del EFC tal como lo da `SPAN`: la posición en que está y, para FULL y REDUCED, lo que `CT` midió allí — K en mHz/LSB y en LSB/Hz, y el punto nulo — con su cociente y el par de códigos; se lee al conectar, y de nuevo tras un mensaje `SPAN:` o el final de un `CT` |
+| **GNSS** | El receptor y su survey-in (build 72): sistemas, máscaras, retardos, los fallos que inician un holdover, `SV` / `SVT` / `SVA`; **Send and restart**; lo que dice el módulo |
 | **Raw monitor** | Todo lo que envía la placa, sin analizar |
 | **Help** | La referencia completa de comandos del firmware |
 
+Las pestañas se reparten en filas (build 72), tantas como necesite el ancho de
+la ventana, así que una pestaña nueva nunca se esconde tras unas flechas de
+desplazamiento; cada una se queda en su sitio cuando eliges otra — las filas no
+se intercambian, como hacen las de las pestañas del propio Windows. `Ctrl+Tab`
+y `Ctrl+Shift+Tab` pasan de una a otra.
+
 Todos los grupos de parámetros se leen al conectar, así que los paneles arrancan
-poblados en vez de vacíos. Las pestañas siguen los números de los algoritmos.
+poblados en vez de vacíos — una vez que la placa ha terminado de arrancar. Una
+placa recién reiniciada (su puerto USB vuelve con el reinicio, y el firmware
+espera al PC hasta 3 s) se lee cuando ha llegado su primer informe y durante
+1,5 s no ha llegado ninguna línea de arranque (sin ningún informe, p. ej. aún
+sin PPS, tras 8 s sin ellas), para que las respuestas no caigan entre sus
+líneas de arranque; una que ya está en marcha, 1,5 s después de conectar. Un
+reinicio visto durante la conexión (por Bluetooth o un adaptador UART la
+conexión lo sobrevive) la vuelve a leer del mismo modo. Las pestañas siguen los
+números de los algoritmos.
 Los comandos que describen la placa y no al lazo — las escalas del camino de
-salida (`DV`, `AV`, `VS`), el puente de span del EFC (`SPAN`), la
-retroiluminación (`BL`) — no tienen pestaña propia: van por la caja de
-comandos, y la pestaña **Help** los documenta con el resto.
+salida (`DV`, `AV`, `VS`), la retroiluminación (`BL`) — no tienen pestaña
+propia: van por la caja de comandos, y la pestaña **Help** los documenta con el
+resto. El puente de span del EFC se coloca en la propia placa: la pestaña
+**Calibration** muestra lo que `SPAN` dice de él (build 72), y `SPAN CLR` va por
+la caja de comandos.
+
+Los comandos van a la placa de uno en uno, con al menos 150 ms entre ellos,
+tanto desde un botón como desde la caja de comandos (build 72): una serie —
+**Read all** en la página algo 12 son 15 comandos — tarda dos o tres segundos,
+y la placa responde a cada uno antes de que llegue el siguiente. Enviados de
+golpe, como antes, los últimos de una serie podían quedarse sin respuesta.
+
+### La pestaña GNSS (build 72)
+
+El receptor, desde el tuner: los ajustes de la sección 4.8 del manual — los
+sistemas (`GNSS`), la máscara de elevación y el umbral de C/N0 (`GE`, `GC`),
+los retardos del cable y del usuario (`CD`) y los fallos que inician un
+holdover (`GI`) — y los del survey-in (`SV`, `SVT`, `SVA`). Una casilla
+*module's own* o *build default* junto a un ajuste envía su `OFF` o su `DEF`.
+La pestaña necesita el firmware del build 72 o posterior (publicado como v1.10);
+uno anterior responde `Unknown command`, y la pestaña lo indica.
+
+Se rellena sola con el informe que imprime `GI`: al conectar, con **Read** y
+tras un reinicio. **Send and restart** muestra lo que va a enviar — solo los
+ajustes que difieren de los que tiene la placa, porque cada uno se guarda en la
+placa al fijarlo —, pregunta, los envía y reinicia el módulo (`GR`) con el
+arranque elegido al lado: **Hot start** conserva lo que el módulo sabe del
+cielo y vuelve en segundos, **Warm start** olvida las efemérides,
+**Cold start** lo olvida todo (el consejo de u-blox tras desactivar un
+sistema). El lazo está en holdover hasta que el módulo vuelve; se configura de
+nuevo como al arrancar y empieza un survey-in nuevo con los límites de la
+pestaña, en modo de navegación hasta que termina. **Restart only** reinicia el
+módulo sin enviar nada. La línea de estado dice cuándo ha vuelto el módulo, y
+lo que la placa ha dicho entretanto está bajo el informe.
+
+Cuando la placa ve que el módulo ha perdido sus ajustes por sí solo y lo vuelve
+a configurar (build 72, manual 4.8), la pestaña lo sigue como sigue un reinicio:
+la línea de estado lo dice, lo que la placa dice entretanto va bajo el informe,
+y `GI` se vuelve a leer después; los ajustes de la pestaña quedan como estaban,
+incluidos los cambios aún no enviados. **Last restart** dice también cuándo
+ocurrió por última vez y por qué.
+
+**What the module says** muestra el módulo, su firmware y su protocolo
+(`MON-VER`), la antena, los estados de interferencia y de spoofing, los fallos
+activos, con qué funciona ahora el módulo, el survey-in, el último reinicio y
+los satélites en uso. La posición no se muestra nunca: los satélites son solo
+el número y el HDOP de la telemetría, y cada línea de la pestaña pasa por el
+filtro de **Redact position**, marque lo que marque esa casilla.
 
 ---
 
@@ -145,6 +205,57 @@ trazas, así que después no vuelve a aparecer nada.
 
 **About** reproduce la animación de arranque, sin más motivo que el placer.
 
+### Claro y oscuro (build 72)
+
+**Theme**, al final de la misma barra, fija los colores de la ventana. **Auto**
+sigue el modo de aplicación predeterminado del sistema, claro u oscuro;
+**Light** y **Dark** valen diga lo que diga el sistema. Windows 11 le da al
+tuner su modo oscuro por sí solo y Windows 10 no: allí el tuner dibuja el
+oscuro por su cuenta, barra de título incluida. La elección se recuerda para el
+siguiente arranque (en Windows, en `%APPDATA%\jmnlabs\gpsdo_tuner.ini`); las
+gráficas son oscuras en ambos.
+
+### Maximizar una gráfica
+
+Haga clic en cualquier gráfica y ocupará toda la ventana: las otras dos
+gráficas y el panel de control desaparecen. Otro clic sobre ella, o Esc, y
+todo vuelve como estaba. Solo lo hace un clic — arrastrar sigue desplazando,
+la rueda sigue ampliando y el botón derecho sigue abriendo el menú propio de
+la gráfica.
+
+### Cuando falla la comprobación del flash de la placa
+
+Desde el firmware build 72 la placa comprueba su propio programa al arrancar
+(manual, 2.6). Si la comprobación falla, la placa se detiene antes de poner
+nada en marcha y el tuner muestra un aviso, una vez: grabe el firmware de
+nuevo. Los detalles están en el Raw monitor, donde escribir `RUN` pone el
+firmware en marcha de todos modos, bajo su responsabilidad.
+
+### Copia y restauración de ajustes
+
+**Backup…** y **Restore…**, junto a Connect, guardan los ajustes de la placa
+en un archivo. Necesitan el firmware del build 72 o posterior, publicado como
+v1.10 (los comandos `EB` y `EL`).
+
+**Backup…** pide a la placa su registro de ajustes guardado — todos los
+ajustes, incluida la calibración de `CT`, `LC` y span — y lo guarda como un
+pequeño archivo de texto: unas líneas de comentario y después el registro tal
+como lo imprimió la placa, con su longitud y CRC. Es lo que está *guardado*
+en la placa; un cambio que no se haya guardado (`ES`) no está en él. La deriva
+aprendida y el último código del DAC son datos vivos, no ajustes, y tampoco
+están.
+
+**Restore…** lee un archivo así, lo comprueba entero (un archivo dañado se
+rechaza antes de enviar un solo byte), muestra qué es y pregunta. Cada línea
+se envía solo cuando la placa ha confirmado la anterior, y la placa no escribe
+nada si al final no coinciden la longitud y el CRC. Después recuerda los
+ajustes, con el código del DAC guardado con `ES` incluido — un salto para un
+lazo en marcha, así que restaure cuando no se esté midiendo nada — y el tuner
+ofrece un reinicio (`RB`); si se rechaza, vuelve a leer los parámetros de la
+placa cuando ésta ha terminado de recordarlos. El registro contiene la
+calibración de la placa de la que salió: restaurado en otra placa, ejecute
+allí `CT` y `LC`.
+
 ---
 
 ## Limitaciones
@@ -187,14 +298,17 @@ columnas son lo que todo análisis de estos registros ha necesitado realmente, n
 todo lo que imprime el firmware:
 
 ```
-utc, up_s, algo, state, dph_ns, qerr_ns, vphase_v, pwm, f10, f100,
-ph_ns, level, corr, sig_ns, zc, bmp_c, sat, hdop
+utc, up_s, algo, state, dph_ns, cpu_pct, qerr_ns, vphase_v, pwm, f10, f100,
+ph_ns, level, corr, sig_ns, zc, est_ns, bmp_c, sat, hdop,
+bmp_hpa, aht_c, ina_ma, lm75_c
 ```
 
-`ph_ns`, `level`, `corr`, `sig_ns` y `zc` son los diagnósticos del algoritmo 12 y
-quedan vacíos con cualquier otro algoritmo; `f100` está vacío hasta que se llena
-la ventana de 100 s. Una celda vacía significa siempre *ese campo no estaba en la
-telemetría de ese segundo*, nunca cero.
+`ph_ns`, `level`, `corr`, `sig_ns`, `zc` y `est_ns` vienen de la línea Learn del
+lazo: el algoritmo 12 las rellena todas, el algoritmo 13 solo `ph_ns` y `sig_ns`
+(su estimación de la fase y su incertidumbre), y con cualquier otro algoritmo
+quedan vacías; `f100` está vacío hasta que se llena la ventana de 100 s. Una
+celda vacía significa siempre *ese campo no estaba en la telemetría de ese
+segundo*, nunca cero.
 
 Tres columnas merecen una nota:
 
@@ -214,9 +328,15 @@ Tres columnas merecen una nota:
   que revela un detector contra el tope. Un `dph_ns` calculado desde una rampa
   topada parece un número corriente.
 
-Omitido a propósito: `Vctl` (es `pwm` a través de una red RC, y `pwm` es la cifra
-exacta), humedad, presión y los raíles del INA (en todas las capturas hasta ahora
-nunca se han movido lo bastante como para explicar nada). **No hay columnas de
+Omitido a propósito: `Vctl` (es `pwm` a través de una red RC, y `pwm` es la
+cifra exacta), la humedad y la tensión del INA (en todas las capturas hasta
+ahora nunca se han movido lo bastante como para explicar nada). Las cuatro
+últimas columnas están desde el build 72, porque el modelo de holdover aprende
+de ellas: `bmp_hpa` es la presión del BMP280 tal como se imprime (con tu
+corrección `PO`), y `aht_c`, `ina_ma` y `lm75_c` son los sensores que `HM X`
+puede tomar como segunda entrada. Un sensor que no está montado imprime ceros,
+así que una lectura toda en ceros entra como celda vacía —también `bmp_c`—, y
+`lm75_c` queda vacía donde no responde ningún LM75. **No hay columnas de
 posición en absoluto**, así que un CSV está redactado por construcción diga lo
 que diga la casilla.
 
@@ -270,6 +390,19 @@ el panel siga mostrando.
 cualquier cosa más rápida que unos 2 s es invisible: un ciclo límite rápido o el
 jitter pulso a pulso no aparecerán, y lo que ves ya viene promediado desde el
 firmware.
+
+**Las gráficas necesitan el informe legible.** El informe delimitado por
+tabuladores (`RD`) ni se grafica ni se escribe en el CSV. Una placa cambiada a
+él sigue informando cada segundo, así que el tuner parece conectado y no dibuja
+nada; la etiqueta de estado muestra entonces `RD`, en rojo. Escribe `RH` para
+las gráficas. Para graficar y registrar a la vez, quédate en `RH` y usa **Start
+logging**: el log completo guarda cada línea que imprime la placa.
+
+**Modo de prueba.** Mientras la placa está en modo de prueba (`TEST ON`,
+firmware build 72: el lazo apagado, el DAC a mano, nada escrito en la flash), la
+etiqueta de estado muestra `TEST`, en rojo, y la placa rechaza todo lo que
+escribiría la flash — un Save, una calibración, un ajuste que se guarda solo —
+hasta `TEST OFF` (manual, 4.10).
 
 **Una conexión cada vez.** El puerto serie es exclusivo. Cierra antes cualquier
 otro terminal sobre el mismo puerto, y recuerda que el tuner lo retiene mientras

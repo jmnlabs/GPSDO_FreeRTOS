@@ -1,4 +1,4 @@
-# GPSDO v1.08.71rt
+# GPSDO v1.10.73rt
 
 <!-- Kept twice: README.md at the repository root and a copy in GPSDO_FreeRTOS/,
      the sketch folder, which the release zip also carries. The copy differs
@@ -35,6 +35,21 @@ fork of **Zsolt Zsiros** (ZsZs73), who found each of them on his own board.
 ---
 
 
+## Status: feature freeze from v1.10
+
+The firmware is considered mature. On the author's boards, once settled,
+algorithm 13 keeps the filtered phase within 1.3–1.7 ns rms of the GPS pulse,
+and what is left — the receiver's own wander, the phase detector's noise, the
+oscillator — is set by the hardware, not by the control law. From v1.10 on, a
+release fixes bugs (each with a test that reproduces it), tunes defaults against
+measurements and keeps the documentation true. A new algorithm or feature comes
+only when a measurement shows a limit that the firmware itself sets. The main
+open work is long runs that judge the holdover model (`HM`) on more boards: it
+needs data, not code. The [Roadmap](../doc/README_EN.md#roadmap) keeps what was
+tried and abandoned, and what is not planned.
+
+---
+
 ## Documentation
 
 The full documentation lives in [`doc/`](../doc/). Everything is maintained in
@@ -53,6 +68,89 @@ assuming no prior knowledge. The reference manual in your language covers the
 same ground in more depth.
 
 ---
+
+## What's new in v1.10 (builds 72-73, released 2026-11-24)
+
+v1.09 was never released: its one build, 72, ran on test boards as
+`GPSDO v1.09.72rt`. Build 73 (`GPSDO v1.10.73rt`) carries that work as v1.10,
+and the tuner is v1.10 with it; it also corrects one line of the `HM` report,
+says how to set an HC-06 to 57600 (manual, 1.7), has the LED clocks name what
+runs (`OuP`, `Sur`, `CAL`, `Ctu`, `LC`) and gives the manual cheat sheets of
+every command, message and LED (Appendix E) and of the BlackPill's pins
+(Appendix F). What build 72 brought:
+
+**Build 72: a holdover steered by what the board has learned, and the
+receiver's own integrity reports.** With algorithms 10–13 the firmware now
+learns, while locked, how the oscillator's control code follows ageing, air
+pressure and temperature, and in a holdover it keeps writing what the code
+would have been instead of freezing it (`HM`). By default (`HM 1`) it steers
+only once its own virtual holdovers, run every 3 h in lock, have beaten a
+frozen DAC on that board, and they are also its measured holdover figures.
+Replayed on Dan Wiering's 95-hour log, the time error after 24 h was 0.87 µs
+rms against 2.09 µs frozen; pressure, not temperature, was what his OCXO
+followed most. The receiver's antenna supervisor, jamming monitor and spoofing
+detector are read every 10 s and can start a holdover (`GI`), and its
+elevation mask, C/N0 floor, cable delay and constellations can be set (`GE`,
+`GC`, `CD`, `GNSS`) on a LEA-6T, an M8T or a ZED-F9T alike (the constellations
+not on a LEA-6T, which has no CFG-GNSS); with nothing set, nothing on the
+receiver changes. Manual, [Part 4.7–4.9](../doc/MANUAL_EN.md) — 4.9 is the
+commands by example.
+
+**Build 72: the survey-in's limits, a receiver restart, and the tuner's GNSS
+tab.** `SVT` and `SVA` set the time and the accuracy a survey-in runs to,
+compiled in until now; they are saved in the flash ring, and with neither set
+the build's values hold. `GR` restarts the receiver (a controlled software
+reset, hot, warm or cold) and sets it up again as at boot, the loop holding
+over meanwhile, and `GI` now names the receiver it reports on. The tuner has a
+GNSS tab for all of it — the settings, **Send and restart**, and what the
+module says, never its position — its tabs wrap onto rows instead of scrolling,
+and **Theme** gives it a dark window on Windows 10 too
+([manual 4.8](../doc/MANUAL_EN.md), [tuner README](../doc/README_TUNER_EN.md)).
+
+**Build 72: a receiver that loses its settings is set up again.** A timing
+receiver that restarts by itself — a dip in its supply — comes back without
+anything the firmware set in it, Time Mode and TIM-TP among them; on 19.11 that
+cost a night in navigation mode, at five times the phase noise. The firmware now
+tells it from the survey-in stopping, from the receiver's uptime going back or
+from 10 s without NMEA, and sets it up again as a `GR` does, without the reset.
+A survey-in goes only to a receiver that takes one, in its own generation's
+message (`MON-VER` says which), and the receiver is found at 9600, 19200, 38400,
+57600 or 115200 by a whole sentence or UBX frame, not by the garbage another
+rate makes ([manual 4.8](../doc/MANUAL_EN.md)).
+
+**Build 72: a test mode.** `TEST ON` turns the loop off and leaves the DAC to
+`SP`, `up` and `dp`, for the EFC's span and other measurements the loop would
+fight; nothing is written to the flash until `TEST OFF`, which puts back the
+code the test began at. Every display says so, the TFT in magenta
+([manual 4.10](../doc/MANUAL_EN.md)).
+
+**Build 72: a flash check at boot.** Before it starts anything, the firmware
+checks that the program in flash is still the one that was uploaded: it
+records the image's CRC on the first boot after an upload, and stops with
+`FLASH CHECK FAILED` and a request to upload again if a later boot finds a
+different one ([manual 2.6](../doc/MANUAL_EN.md)). And command replies no longer
+break after every number: `LL` is 9 lines again, not 30. A reset should no
+longer repeat a finished survey-in on a timing receiver that kept its power:
+the check before it missed every time on Jaroslaw's receiver; it now covers the
+likely reasons, and the boot log says what the receiver reported.
+
+**Build 72: the settings to a file and back.** `EB` prints the settings record
+of the flash ring as text and `EL` takes it back, written only when its length
+and CRC match; the tuner's Backup… and Restore… buttons keep it in a file
+([tuner README](../doc/README_TUNER_EN.md)). And in the tuner a click on a plot
+gives it the whole window - click again or Esc to get the rest back; and the
+tuner reads a board that has just been reset only once its start-up is over,
+so the replies no longer land among the boot lines. It sends commands one at a
+time, 150 ms apart, rather than a whole series at once.
+
+**Build 72: algorithm 11 hurries in lock too, after three readings out.** In
+lock, algorithm 11's pre-filter stayed smoothed until the filtered phase had
+left the window, so the loop learned of a real excursion late; Zsolt Zsiros
+found it. It now goes fast once the phase has been outside the window for
+three readings in a row. In the simulator the peak of a 6–13e-9 frequency step
+is 17–25 % lower on the author's settings (53 % at `LTC 200`), while a single
+wild reading or a pair still passes without a kick or a lost LOCK, as before.
+Details in the [changelog](../doc/CHANGELOG_EN.md).
 
 ## What's new in v1.08 (builds 58-71, released 2026-11-04)
 

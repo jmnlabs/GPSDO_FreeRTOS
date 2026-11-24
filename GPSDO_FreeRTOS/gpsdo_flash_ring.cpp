@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_flash_ring.cpp  —  STM32F411 HAL layer for the live-data + settings ring
  *
- * Part of GPSDO v1.08.65rt
+ * Part of GPSDO v1.09.72rt
  *
  * This is the ONLY part of the ring buffer that touches real flash. It
  * implements the three primitives the hardware-independent core needs
@@ -22,6 +22,9 @@
  *    (hysteresis in live_store; ES is user-initiated).
  *  - One task at a time (build 65): write, read and wipe take a mutex, since
  *    both the control task and the CLI write here - see ring_lock().
+ *  - Nothing in test mode (TEST, build 72): write and wipe refuse while it
+ *    lasts. The CLI refuses the commands that would get here first; this is
+ *    the guarantee behind it.
  * ====================================================================== */
 
 #include "gpsdo_flash_ring.h"
@@ -32,6 +35,8 @@
 #include "task.h"
 #include "semphr.h"
 #include <string.h>
+
+extern volatile bool g_test_mode;       /* gpsdo_control.cpp: TEST (build 72) */
 
 /* A wrap carries types 0 .. FR_TYPES-1 across the erase (fr_write); a record
  * type past that would be dropped at every wrap without a word. */
@@ -154,6 +159,7 @@ bool flash_ring_wipe(void)
      * slot and falls back to compile-time defaults. Used by the CR command.
      * Returns true on success - up to build 64 it returned false after every
      * wipe that worked. */
+    if (g_test_mode) return false;      /* TEST: nothing written (build 72) */
     const bool l = ring_lock();
     if (!s_ready) { (void)fr_begin(&s_state, &OPS); s_ready = true; }
     const int r = fr_wipe(&s_state);
@@ -172,7 +178,7 @@ uint16_t flash_ring_read_newest(uint8_t type, uint8_t *out, uint16_t maxlen)
 
 bool flash_ring_write(uint8_t type, const uint8_t *data, uint16_t len)
 {
-    if (!s_ready) return false;
+    if (!s_ready || g_test_mode) return false;   /* TEST: nothing written (build 72) */
     const bool l = ring_lock();
     const bool ok = (fr_write(&s_state, type, data, len) == 0);
     ring_unlock(l);

@@ -1,7 +1,7 @@
 /**
  * gpsdo_config.h — Compile-time configuration
  *
- * Part of GPSDO v1.08.68rt
+ * Part of GPSDO v1.10.73rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -38,7 +38,7 @@ extern "C" {
  * keeps a bump from recompiling every file that includes this one.
  * Wherever the firmware names itself, print g_fw_version, not this. */
 #define PROGRAM_NAME     "GPSDO"
-#define PROGRAM_VERSION  "v1.08"
+#define PROGRAM_VERSION  "v1.10"
 
 /* ---- Serial output macro ----
  * OUT_SERIAL routes user-facing output to Serial2, Serial (USB) or a
@@ -208,11 +208,11 @@ extern "C" {
  * Default is the 16-bit PWM on PIN_VCTL_PWM: about 50 uV per step at 3.3 V,
  * near 2.7e-11 fractional on a 5.3 Hz/V oscillator.
  *
- * GPSDO_DAC_EXT switches to the external AD5680 SPI DAC (18-bit, external
- * REF5045 reference): about 17 uV per step, near 9e-12 fractional, with no
- * filter delay in the loop. Bit-banged on PIN_DAC_SCK/MOSI/CS (PB0/PB2/PB4;
- * PB2 is BOOT1 - keep the MOSI trace pull-up free). TM1637 and the 2 kHz
- * generator are skipped at compile time when this is on.
+ * GPSDO_DAC_EXT adds the external AD5680 SPI DAC (18-bit, ADR4540 4.096 V
+ * reference): 15.6 uV per step, near 8.3e-12 fractional, no filter delay in
+ * the loop; DAC EXT selects it at runtime. Bit-banged on PIN_DAC_SCK/MOSI/CS
+ * (PB0/PB2/PB4; PB2 is BOOT1 - keep the MOSI trace pull-up free). TM1637
+ * and the 2 kHz generator are skipped at compile time when this is on.
  *
  * No hardware SPI is needed: the DAC is written once per second, so
  * bit-banging costs microseconds. See gpsdo_dac_ext.h for the pin

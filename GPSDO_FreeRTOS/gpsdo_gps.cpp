@@ -1,7 +1,7 @@
 /**
  * gpsdo_gps.cpp — vGpsTask — GPS NMEA parsing and UBX configuration
  *
- * Part of GPSDO v1.08.68rt
+ * Part of GPSDO v1.09.72rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -11,8 +11,10 @@
  * Reads NMEA sentences from Serial1 (38400 Bd), feeds TinyGPS++, and
  * publishes fix data to gGps under xGpsMutex.
  *
- * On first boot, performs auto-baud detection (9600/38400/115200) and
- * sends UBX configuration: stationary navigation mode, 1 Hz update rate.
+ * At boot - and after a restart (GR), or a receiver that lost its settings -
+ * finds the receiver at whichever standard rate it talks: 9600, 19200, 38400,
+ * 57600 or 115200 baud. Then sends UBX configuration: stationary navigation
+ * mode, 1 Hz update rate.
  * Handles ACK-ACK / ACK-NAK with bounded retries and minimal-mask
  * fallback for stripped NEO-6M firmware variants.
  */
@@ -20,6 +22,7 @@
 #include "gpsdo_config.h"
 #include "gpsdo_state.h"
 #include "gpsdo_ubx_timtp.h"
+#include "gpsdo_gnss.h"
 #include <Arduino.h>
 #include <TinyGPS++.h>
 #include <string.h>
@@ -35,6 +38,60 @@ static TinyGPSPlus gps;
   #define CLI_SER Serial
 #endif
 
+/* ---- the survey-in's limits (SVT / SVA, build 72) ----------------------
+ * The build's own - kept here too, for a gpsdo_config.h that has lost them -
+ * and the operator's over them, 0 meaning "not set" (gpsdo_state.h). */
+#ifndef GPSDO_SVIN_MIN_SECS
+#define GPSDO_SVIN_MIN_SECS   300u
+#endif
+#ifndef GPSDO_SVIN_ACC_LIMIT
+#define GPSDO_SVIN_ACC_LIMIT  5000u
+#endif
+uint32_t gnss_svin_min_s(void)  { return g_svin_min_s  ? g_svin_min_s  : (uint32_t)GPSDO_SVIN_MIN_SECS; }
+uint32_t gnss_svin_acc_mm(void) { return g_svin_acc_mm ? g_svin_acc_mm : (uint32_t)GPSDO_SVIN_ACC_LIMIT; }
+
+/* The limits the survey under way was started with (0 = none started), and
+ * its accuracy at the last poll: the monitor goes by the first, the report
+ * shows both. */
+static uint32_t s_svin_run_min_s = 0, s_svin_run_acc_mm = 0, s_svin_now_mm = 0;
+
+/* A wait for the receiver's set-up, at boot and in the GPS task (build 72).
+ * Before the scheduler, delay(); in a task, vTaskDelay(), which lets the
+ * other tasks run - delay() spins, and the GPS task sits above the console,
+ * the sensors and the displays. GR runs the set-up again from it. */
+static void gps_wait(uint32_t ms)
+{
+    if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+        const TickType_t t = pdMS_TO_TICKS(ms);
+        vTaskDelay(t ? t : 1);
+    } else {
+        delay(ms);
+    }
+}
+
+/* GR, the receiver restart (build 72) - see gps_restart_run() at the end. */
+static volatile uint8_t s_gr_req  = 0;      /* GNSS_START_* asked for; 0 = none */
+static volatile bool    s_gr_busy = false;  /* from the ask to the end of it    */
+static uint8_t  s_gr_start = 0;             /* the last one's start             */
+static uint16_t s_gr_count = 0;             /* since boot                       */
+static uint32_t s_gr_end_ms = 0, s_gr_took_ms = 0;
+static bool     s_gr_answer = false;        /* the receiver took UBX after it   */
+static void gps_restart_run(uint8_t start, uint8_t why);
+
+/* A receiver that has lost its settings, set up again (build 72) - see
+ * gps_resetup_due() at the end. Why it was asked for: */
+enum { RS_SURVEY = 1, RS_UPTIME = 2, RS_SILENT = 3 };
+static volatile uint8_t s_rs_why = 0;       /* RS_* asked for; 0 = none         */
+static uint16_t s_rs_count = 0;             /* done since boot                   */
+static uint8_t  s_rs_last_why = 0;
+static uint32_t s_rs_end_ms = 0, s_rs_took_ms = 0;
+static uint32_t s_watch_last = 0;           /* the last NMEA sentence            */
+static bool     s_watch_seen = false;       /* one seen since the watch was armed */
+static void gps_resetup_ask(uint8_t why);
+static bool gps_resetup_due(void);
+static void gps_watch(bool fresh);
+static void gps_tunnel_done(void);
+
 /* ---- UBX configuration ------------------------------------------------ */
 #ifdef GPSDO_UBX_CONFIG
 
@@ -45,7 +102,7 @@ static void flush_rx(uint32_t ms)
     uint32_t end = millis() + ms;
     while (millis() < end) {
         while (Serial1.available()) Serial1.read();
-        delay(5);
+        gps_wait(5);
     }
 }
 
@@ -192,7 +249,7 @@ static uint8_t ubx_reduce_nmea(void)
         if (ubx_send_cfg_msg(disable_list[i].cls, disable_list[i].id, 0)) {
             ok++;
         }
-        delay(20);
+        gps_wait(20);
     }
     /* Drain residual NMEA that was queued before disabling */
     flush_rx(150);
@@ -205,7 +262,7 @@ static uint8_t ubx_reduce_nmea(void)
 #ifdef GPSDO_GPS_TIMING
 
 /* Start survey-in. The LEA-6T and LEA-M8T accept different Time Mode
- * commands, so try each and stop at the first ACK:
+ * commands:
  *   1. CFG-TMODE2 (0x06 0x3D), 28-byte payload  — LEA-M8T
  *   2. CFG-TMODE  (0x06 0x1D), 28-byte payload  — LEA-6T (u-blox 6)
  *   3. CFG-VALSET (0x06 0x8A), CFG-TMODE-* keys  — ZED-F9T (Gen9)
@@ -213,16 +270,26 @@ static uint8_t ubx_reduce_nmea(void)
  *      TIM 2.24) in favour of the configuration-key interface, and
  *      reports survey-in via NAV-SVIN (not TIM-SVIN), confirmed on real
  *      hardware. The accuracy key is in 0.1 mm units (×10).
- * Returns true on the first ACK. Caller logs which (if any) succeeded. */
-static bool ubx_start_survey_in(void)
+ * With the receiver's generation known (gen, from MON-VER - build 72) only
+ * its own goes out: 1 to an M8, 2 to a u-blox 6 (or 5), 3 to an F9 or later.
+ * Not known (0): each in turn, stopping at the first ACK, as before.
+ * Returns true on an ACK. Caller logs which (if any) succeeded. */
+static bool ubx_start_survey_in(uint8_t gen)
 {
-    const uint32_t dur = GPSDO_SVIN_MIN_SECS;     /* seconds */
-    const uint32_t acc = GPSDO_SVIN_ACC_LIMIT;    /* mm      */
+    const uint32_t dur = gnss_svin_min_s();       /* seconds: SVT, or the build's */
+    const uint32_t acc = gnss_svin_acc_mm();      /* mm:      SVA, or the build's */
+    /* What this survey runs to: the monitor goes by it, and the report says
+     * so when SVT / SVA have been changed since (build 72). */
+    s_svin_run_min_s = dur;
+    s_svin_run_acc_mm = acc;
+    OUT_SERIAL.print("LEA-T: survey-in limits ");
+    OUT_SERIAL.print(dur);  OUT_SERIAL.print(" s, ");
+    OUT_SERIAL.print(acc);  OUT_SERIAL.println(" mm");
 
     /* ---- Variant 1: CFG-TMODE2 (0x3D), 28-byte payload (LEA-M8T) ----
      * timeMode u1@0, reserved1 u1@1, flags u2@2, ecef/lat i4@4..15,
      * fixedPosAcc u4@16, svinMinDur u4@20, svinAccLimit u4@24. */
-    {
+    if (gen == 0u || gen == 8u) {
         uint8_t m[8 + 28];
         memset(m, 0, sizeof(m));
         m[0]=0xB5; m[1]=0x62; m[2]=0x06; m[3]=0x3D; m[4]=28; m[5]=0x00;
@@ -235,28 +302,33 @@ static bool ubx_start_survey_in(void)
             OUT_SERIAL.println("LEA-T: accepted CFG-TMODE2 (28B)");
             return true;
         }
+        flush_rx(150);
     }
-    flush_rx(150);
 
     /* ---- Variant 2: CFG-TMODE (0x1D), 28-byte payload (LEA-6T) ----
      * u-blox 6 original Time Mode: timeMode u4@0 (note: u4, not u1+flags),
      * fixedPosX i4@4, fixedPosY i4@8, fixedPosZ i4@12, fixedPosVar u4@16,
-     * svinMinDur u4@20, svinAccLimit u4@24. timeMode=1 = survey-in. */
-    {
+     * svinMinDur u4@20, svinVarLimit u4@24. timeMode=1 = survey-in.
+     * Its limit is a VARIANCE in mm^2, as TIM-SVIN's meanV is, not TMODE2's
+     * accuracy in mm: so the accuracy squared, at most what a u4 holds (build
+     * 72; it went as the plain millimetres before, a far tighter limit). */
+    if (gen == 0u || gen <= 6u) {
+        const uint64_t v2 = (uint64_t)acc * acc;
+        const uint32_t var = v2 > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)v2;
         uint8_t m[8 + 28];
         memset(m, 0, sizeof(m));
         m[0]=0xB5; m[1]=0x62; m[2]=0x06; m[3]=0x1D; m[4]=28; m[5]=0x00;
         m[6+0]=0x01; m[6+1]=0x00; m[6+2]=0x00; m[6+3]=0x00;  /* timeMode u4 = 1 */
         m[6+20]=dur&0xFF; m[6+21]=(dur>>8)&0xFF; m[6+22]=(dur>>16)&0xFF; m[6+23]=(dur>>24)&0xFF;
-        m[6+24]=acc&0xFF; m[6+25]=(acc>>8)&0xFF; m[6+26]=(acc>>16)&0xFF; m[6+27]=(acc>>24)&0xFF;
+        m[6+24]=var&0xFF; m[6+25]=(var>>8)&0xFF; m[6+26]=(var>>16)&0xFF; m[6+27]=(var>>24)&0xFF;
         ubx_cksum(m, sizeof(m));
         send_ubx(m, sizeof(m));
         if (get_ubx_ack(m, 1500) == +1) {
             OUT_SERIAL.println("LEA-T: accepted CFG-TMODE (0x1D, 28B)");
             return true;
         }
+        flush_rx(150);
     }
-    flush_rx(150);
 
     /* ---- Variant 3: CFG-VALSET (0x8A) with CFG-TMODE-* keys (ZED-F9T) ----
      * Gen9 configuration-key interface, confirmed on real hardware. One
@@ -266,8 +338,8 @@ static bool ubx_start_survey_in(void)
      *   CFG-TMODE-SVIN_ACC_LIMIT 0x40030011 U4 = acc [0.1 mm]  (NOTE the unit!)
      * VALSET payload: version u1=0, layer u1=1 (RAM), reserved u2=0,
      *   then [keyID u4 little-endian][value little-endian] per item.
-     * Accuracy: GPSDO_SVIN_ACC_LIMIT is in mm; F9T wants 0.1 mm, so ×10. */
-    {
+     * Accuracy: the limit is in mm; F9T wants 0.1 mm, so ×10. */
+    if (gen == 0u || gen >= 9u) {
         const uint32_t acc01 = acc * 10u;          /* mm → 0.1 mm */
         uint8_t m[8 + 4 + (4+1) + (4+4) + (4+4)];   /* = 8+4+5+8+8 = 33 */
         memset(m, 0, sizeof(m));
@@ -291,8 +363,8 @@ static bool ubx_start_survey_in(void)
             OUT_SERIAL.println("LEA-T: accepted CFG-VALSET (F9T/Gen9)");
             return true;
         }
+        flush_rx(150);
     }
-    flush_rx(150);
 
     return false;   /* none ACKed — caller falls back to monitoring */
 }
@@ -420,37 +492,178 @@ done2:
 }
 
 
+/* -- navstatus_decode() and svin_boot_decide(): pure, lifted out for svinboot_test -- */
+/* NAV-STATUS (0x01 0x03), 16-byte payload: iTOW(u4)@0, gpsFix(u1)@4 - 0 none,
+ * 1 dead reckoning, 2 2D, 3 3D, 4 GPS + dead reckoning, 5 TIME ONLY -
+ * flags(x1)@5, bit 0 gpsFixOk. A time-only fix is what a timing receiver
+ * reports while it holds its position fixed: Time Mode, however it got there. */
+static bool navstatus_decode(const uint8_t *pl, uint16_t n, uint8_t *fix, bool *fix_ok)
+{
+    if (n < 6u) return false;
+    *fix    = pl[4];
+    *fix_ok = (pl[5] & 0x01u) != 0u;
+    return true;
+}
+
+/* What to do with the survey at boot, from what the receiver said.
+ *
+ * A finished survey is enough on its own: `valid` set means the receiver has
+ * its position, whatever `active` says - some firmware leaves it up after the
+ * survey has finished, which is why the monitor in vGpsTask has always gone
+ * by `valid` alone; this check wanted `active` down as well, until build 72.
+ * A time-only fix is enough on its own too: that IS Time Mode, whether a
+ * survey or a position set in u-center put the receiver there, and a survey
+ * started on top of it throws the position away.
+ *
+ * After the receiver has restarted (`after`: a GR, or a restart of its own -
+ * build 72) the survey's flags are no guide. It keeps a survey's progress
+ * across a restart, but not the Time Mode this firmware set in its RAM: a
+ * survey finished before can read valid while it navigates. Only a time-only
+ * fix says it kept Time Mode (set in its own storage, as from u-center) - from
+ * NAV-STATUS, or the NMEA's HDOP of 99.99 (time_nmea); anything else gets a
+ * new survey. */
+typedef enum { SVIN_BOOT_START = 0, SVIN_BOOT_SURVEYED, SVIN_BOOT_TIMEFIX } svin_boot_t;
+
+static svin_boot_t svin_boot_decide(bool got_svin, bool valid, bool got_fix,
+                                    uint8_t fix, bool fix_ok, bool after, bool time_nmea)
+{
+    const bool timefix = got_fix && fix_ok && fix == 5u;
+    if (after) return (timefix || time_nmea) ? SVIN_BOOT_TIMEFIX : SVIN_BOOT_START;
+    if (got_svin && valid) return SVIN_BOOT_SURVEYED;
+    if (timefix) return SVIN_BOOT_TIMEFIX;
+    return SVIN_BOOT_START;
+}
+/* -- end of the survey check's pure part -- */
+
+/* Poll NAV-STATUS for the fix type (see navstatus_decode()). Every u-blox
+ * generation this firmware drives answers it. The scanner and the guard for
+ * the time before the scheduler are those of ubx_poll_svin(). */
+static bool ubx_poll_navstatus(uint8_t *fix, bool *fix_ok)
+{
+    const uint8_t cls = 0x01, id = 0x03;   /* NAV-STATUS, 16-byte payload */
+    uint8_t poll[8] = { 0xB5,0x62, cls, id, 0,0, 0,0 };
+    ubx_cksum(poll, sizeof(poll));
+    send_ubx(poll, sizeof(poll));
+
+    uint8_t buf[2 + 16]; uint8_t n = 0;    /* the length, then the payload */
+    int state = 0;
+    for (uint8_t slice = 0; slice < 50; slice++) {   /* 50 x 10 ms = 500 ms cap */
+        while (Serial1.available()) {
+            uint8_t b = Serial1.read();
+            if (state == 0) { if (b == 0xB5) state = 1; else gps.encode(b); }
+            else if (state == 1) { state = (b == 0x62) ? 2 : 0; }
+            else if (state == 2) { state = (b == cls) ? 3 : 0; }
+            else if (state == 3) { state = (b == id) ? 4 : 0; n = 0; }
+            else { if (n < sizeof(buf)) buf[n++] = b;
+                   if (n >= sizeof(buf)) goto done3; }
+        }
+        if (n >= sizeof(buf)) break;
+        if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING)
+            vTaskDelay(pdMS_TO_TICKS(10));
+        else
+            delay(10);
+    }
+done3:
+    if (n < 2u + 6u) return false;
+    /* The receiver's uptime too, from a whole answer (build 72): the mark a
+     * restart of its own is told against (gpsdo_gnss.cpp). */
+    if (n >= 2u + 16u)
+        gnss_note_uptime((uint32_t)buf[14] | ((uint32_t)buf[15] << 8) |
+                         ((uint32_t)buf[16] << 16) | ((uint32_t)buf[17] << 24));
+    return navstatus_decode(buf + 2, (uint16_t)(n - 2u), fix, fix_ok);
+}
+
+/* MON-VER (0A 04), asked by the survey's check when the receiver's identity is
+ * not known yet (build 72): what it is decides whether a survey is sent at all,
+ * and which Time Mode message. Every byte goes to gnss_feed(), which reads
+ * MON-VER, and to the other two readers, as in the GPS task. gps_wait() serves
+ * before the scheduler and in the task alike. */
+static bool ubx_poll_monver(gnss_id_t *id)
+{
+    uint8_t poll[8] = { 0xB5,0x62, 0x0A, 0x04, 0,0, 0,0 };
+    ubx_cksum(poll, sizeof(poll));
+    send_ubx(poll, sizeof(poll));
+    for (uint8_t slice = 0; slice < 80; slice++) {      /* 80 x 10 ms = 800 ms cap */
+        while (Serial1.available()) {
+            const uint8_t c = (uint8_t)Serial1.read();
+            gps.encode(c);
+            ubx_timtp_feed(c);
+            gnss_feed(c);
+        }
+        if (gnss_identity(id)) return true;
+        gps_wait(10);
+    }
+    return false;
+}
+
+
 /* Non-blocking survey-in monitor — called periodically from vGpsTask AFTER
  * the scheduler is running. Polls TIM-SVIN once and updates the display
  * state. Clears g_svin_pending / g_svin_active when survey-in completes or
  * a safety deadline passes. Called from vGpsTask (scheduler running); the
  * underlying poll yields with vTaskDelay during its short read window, so
  * it does not starve the display task. */
+/* The monitor's own state - at file scope since build 72, so that a restart
+ * (GR) can start it afresh: svin_monitor_reset(). */
+static uint32_t svin_deadline = 0;
+static uint8_t  no_reply = 0;
+static uint32_t svin_dur_last = 0;       /* receiver's own elapsed survey time */
+static bool     ever_replied = false;
+/* Build 72: whether the survey was seen running, and still at the last
+ * answer; how many answers in a row have said it stopped without a position;
+ * and the receiver's generation (MON-VER), 0 when not known. */
+static bool     svin_seen_active = false, svin_last_active = false;
+static uint8_t  svin_dropped = 0;
+static uint8_t  s_rx_gen = 0;
+static void svin_monitor_reset(void)
+{
+    svin_deadline = 0; no_reply = 0; svin_dur_last = 0; ever_replied = false;
+    svin_seen_active = false; svin_last_active = false; svin_dropped = 0;
+}
+
+/* The survey's status, from the message the receiver's generation answers
+ * (build 72): TIM-SVIN from a u-blox 6 or an M8; NAV-SVIN from an F9 or later,
+ * with TIM-SVIN after it for one that does not answer that; and, the
+ * generation not known, TIM-SVIN then NAV-SVIN, as before. `twice`: TIM-SVIN
+ * asked again when its answer came later than its window, as the check at
+ * boot does. */
+static bool svin_poll(uint8_t gen, bool twice, uint32_t *dur, uint32_t *acc_mm,
+                      bool *valid, bool *active)
+{
+    if (gen >= 9u) {
+        if (ubx_poll_svin_nav(dur, acc_mm, valid, active)) return true;
+        return ubx_poll_svin(dur, acc_mm, valid, active);
+    }
+    if (ubx_poll_svin(dur, acc_mm, valid, active)) return true;
+    if (twice && g_ubx_ok && ubx_poll_svin(dur, acc_mm, valid, active)) return true;
+    return gen == 0u && ubx_poll_svin_nav(dur, acc_mm, valid, active);
+}
+
 static void ubx_poll_svin_step(void)
 {
-    static uint32_t svin_deadline = 0;
-    static uint8_t  no_reply = 0;
-    static uint32_t svin_dur_last = 0;   /* receiver's own elapsed survey time */
+    /* This survey's limits: the ones it was started with (build 72), or -
+     * when nothing was started here - the ones in force. */
+    const uint32_t lim_s  = s_svin_run_min_s  ? s_svin_run_min_s  : gnss_svin_min_s();
+    const uint32_t lim_mm = s_svin_run_acc_mm ? s_svin_run_acc_mm : gnss_svin_acc_mm();
     /* Safety backstop tied to the configured minimum: 3 × SVIN_MIN, but never
      * less than 600 s, so a slow-converging survey (weak signal / small
      * antenna) is given a fair chance before we give up and run with whatever
      * fix the module has. */
-    uint32_t svin_cap = GPSDO_SVIN_MIN_SECS * 3u;
+    uint32_t svin_cap = lim_s * 3u;
     if (svin_cap < 600u) svin_cap = 600u;
     if (svin_deadline == 0) svin_deadline = millis() + svin_cap * 1000u;
 
     uint32_t dur=0, acc=0; bool valid=false, active=false;
-    static bool ever_replied = false;
-    /* TIM-SVIN first (LEA-6T/M8T). If it does not answer, fall back to
-     * NAV-SVIN (ZED-F9T/Gen9). Whichever replies drives the
-     * same completion logic below. */
-    bool got = ubx_poll_svin(&dur, &acc, &valid, &active);
-    if (!got) got = ubx_poll_svin_nav(&dur, &acc, &valid, &active);
+    /* TIM-SVIN (LEA-6T/M8T) or NAV-SVIN (ZED-F9T/Gen9), by the receiver's
+     * generation (svin_poll()). Whichever replies drives the same completion
+     * logic below. */
+    bool got = svin_poll(s_rx_gen, false, &dur, &acc, &valid, &active);
     if (got) {
         no_reply = 0;
         ever_replied = true;
         g_svin_dur   = (uint16_t)dur;
         g_svin_acc_m = (uint16_t)(acc / 1000u);   /* mm → m for display */
+        s_svin_now_mm = acc;                      /* and for the report */
         svin_dur_last = dur;
         OUT_SERIAL.print("LEA-T: svin dur="); OUT_SERIAL.print(dur);
         OUT_SERIAL.print("s acc=");             OUT_SERIAL.print(acc);
@@ -464,13 +677,33 @@ static void ubx_poll_svin_step(void)
          *   (b) the user's own criteria are met: accuracy below the limit AND
          *       at least the minimum duration elapsed. This covers receivers
          *       that are slow to raise 'valid' even after converging. */
-        bool user_ok = (acc <= GPSDO_SVIN_ACC_LIMIT) &&
-                       (dur >= GPSDO_SVIN_MIN_SECS);
+        bool user_ok = (acc <= lim_mm) && (dur >= lim_s);
         if (valid || user_ok) {
             OUT_SERIAL.print("LEA-T: survey-in complete (");
             OUT_SERIAL.print(valid ? "valid flag" : "acc+time criteria");
             OUT_SERIAL.println(") — time-only fix active");
             g_svin_active = false; g_svin_pending = false;
+            return;
+        }
+        /* A survey the receiver has stopped without a position (build 72):
+         * seen running, then three answers in a row with neither flag up. A
+         * receiver does that when it restarts - the survey's start was in its
+         * RAM, its progress is in its own storage - so the numbers stay and
+         * the survey does not. Seen on 19.11 (a receiver that takes TMODE2),
+         * 88 s after power-on: 5 s without pulses, active=0 at 89 s, and no
+         * TIM-TP from then on; the night ran in navigation mode, without the
+         * sawtooth correction. Whatever else it lost goes with it: it is set
+         * up again. */
+        svin_last_active = active;
+        if (active) {
+            svin_seen_active = true;
+            svin_dropped = 0;
+        } else if (svin_seen_active && ++svin_dropped >= 3u) {
+            OUT_SERIAL.print("LEA-T: the receiver has stopped its survey-in without a position (at ");
+            OUT_SERIAL.print(dur);
+            OUT_SERIAL.println(" s)");
+            g_svin_active = false; g_svin_pending = false;
+            gps_resetup_ask(RS_SURVEY);
             return;
         }
     } else if (!ever_replied) {
@@ -504,8 +737,10 @@ static void ubx_poll_svin_step(void)
         /* We stop polling, but the receiver does NOT stop surveying. Flag it so
          * the display can keep a quiet indicator up until Time Mode arrives —
          * only mark it if the survey was actually replying, otherwise there is
-         * nothing running to wait for. */
-        if (ever_replied) g_svin_background = true;
+         * nothing running to wait for; and (build 72) running still at its
+         * last answer: a survey the receiver has stopped is not one to wait
+         * for either. */
+        if (ever_replied && svin_last_active) g_svin_background = true;
         g_svin_active = false; g_svin_pending = false;
     }
 }
@@ -645,10 +880,13 @@ static void run_tunnel_mode(void)
 #ifdef GPSDO_BLUETOOTH
     Serial.println("GPS tunnel active on this USB port.");
 #endif
-    uint32_t end_ms        = millis() + (TUNNEL_TIMEOUT_SECS * 1000UL);
-    uint32_t last_notify   = millis();
+    /* Elapsed time, not a deadline: millis() + timeout wraps once in 49.7
+     * days, and a tunnel opened in the last minutes before that closed at
+     * once. */
+    const uint32_t t_start = millis();
+    uint32_t last_notify   = t_start;
 
-    while (millis() < end_ms) {
+    while ((uint32_t)(millis() - t_start) < (TUNNEL_TIMEOUT_SECS * 1000UL)) {
         /* More than one byte each way per 1 ms pass (build 68). One byte is
          * 1000 bytes/s: enough for a receiver at 9600 baud (960 bytes/s), not
          * for one at 38400 - a ZED-F9T's default - whose NMEA burst at the
@@ -743,12 +981,24 @@ void vGpsTask(void *pvParameters)
         if (xEventGroupGetBits(xSysEvents) & EVT_TUNNEL_MODE) {
             run_tunnel_mode();
             last_sentence_ms = millis();
+            gps_tunnel_done();
             continue;
         }
 
+        /* ---- GR: the receiver restart (build 72) ---- */
+        if (s_gr_req) {
+            const uint8_t start = s_gr_req;
+            s_gr_req = 0;
+            gps_restart_run(start, 0u);
+            continue;
+        }
+
+        /* ---- a receiver that lost its settings, set up again (build 72) ---- */
+        if (gps_resetup_due()) continue;
+
         /* ---- Drain Serial1 RX for GPS_READ_BURST_MS ---- */
-        uint32_t burst_end = millis() + GPS_READ_BURST_MS;
-        while (millis() < burst_end) {
+        const uint32_t burst_t0 = millis();
+        while ((uint32_t)(millis() - burst_t0) < GPS_READ_BURST_MS) {
             int avail = Serial1.available();
             if (avail <= 0) break;
 
@@ -758,6 +1008,7 @@ void vGpsTask(void *pvParameters)
                 uint8_t c = Serial1.read();
                 gps.encode(c);
                 ubx_timtp_feed(c);   /* parallel UBX sniffer for TIM-TP qErr */
+                gnss_feed(c);        /* and for integrity / settings (build 72) */
 
 #ifdef GPSDO_VERBOSE_NMEA
                 /* Only echo in human-readable mode (not tab-delimited) */
@@ -784,6 +1035,7 @@ void vGpsTask(void *pvParameters)
         bool time_fresh     = gps.time.isUpdated();
         bool location_fresh = gps.location.isUpdated();
         bool date_fresh     = gps.date.isUpdated();
+        gps_watch(time_fresh || location_fresh);    /* lost its settings? (build 72) */
 
         if (time_fresh || location_fresh) {
             last_sentence_ms = millis();
@@ -912,6 +1164,10 @@ void vGpsTask(void *pvParameters)
         /* Age out stale qErr if TIM-TP stops arriving (receiver reset etc.) */
         ubx_timtp_tick(millis());
 
+        /* GNSS integrity polls and receiver settings, one step a pass
+         * (build 72, gpsdo_gnss.cpp). */
+        gnss_tick();
+
         /* Yield between bursts — allows higher-priority tasks to run */
         vTaskDelay(pdMS_TO_TICKS(GPS_YIELD_MS));
     }
@@ -924,7 +1180,7 @@ void vGpsTask(void *pvParameters)
  * whole sweep.
  *
  * ORDER IS NOT LOAD-BEARING, only because of the checksum test in
- * nmea_sentence_ok() below (see its comment for why a lone '$' is not
+ * rx_talks() below (see its comment for why a lone '$' is not
  * enough): a weaker single-byte test would make order matter, since a
  * module at 38400 heard at 57600 produces a false '$' from framing
  * garbage almost every time. Do not weaken the test back to a byte
@@ -968,7 +1224,8 @@ static int nmea_hexdig(char c)
     return -1;
 }
 
-/* Is the port carrying REAL NMEA — a complete sentence whose checksum agrees?
+/* Is the port carrying REAL data from the receiver - a complete NMEA sentence
+ * whose checksum agrees, or (build 72) a whole UBX frame whose checksum does?
  *
  * "A '$' arrived" is a different and much weaker question, and the difference
  * is the whole point. Bytes read at the wrong baud are not random: at an
@@ -981,45 +1238,103 @@ static int nmea_hexdig(char c)
  *
  * Simulated over all 25 transmit/listen pairs of the five candidate rates,
  * feeding real sentence text through an 8N1 transmitter and a bit-sampling
- * receiver: 25/25 correct, 0 false positives. See tools/uartsim/. */
-static bool nmea_sentence_ok(uint32_t window_ms)
+ * receiver: 25/25 correct, 0 false positives. See tools/uartsim/.
+ *
+ * The same holds for a UBX answer (build 72). The active probe and the check
+ * after the switch to 38400 below took ANY byte for the receiver's answer,
+ * and garbage is bytes: a receiver talking at another rate - its NMEA, or
+ * the UBX it sends by itself - passed for an answer at the first rate tried,
+ * and one that had refused the switch passed for switched whenever its
+ * sentences fell in the window; the firmware then listened at 38400 to a
+ * receiver still at its own rate. A frame counts only whole: the sync B5 62,
+ * a length it can hold, the payload, and both checksum bytes right. Any frame
+ * does - an ACK-NAK from a receiver without CFG-PRT says just as much - so
+ * the length is capped only to keep a false one from swallowing the window.
+ * tools/uartsim/ runs the probe's answer through the same 25 pairs. */
+/* NMEA caps a sentence at 82 bytes, $ and CRLF included */
+typedef struct { char body[84]; uint8_t n; bool in; } nmea_chk_t;
+typedef struct { uint8_t st, cka, ckb; uint16_t len, got; } ubx_chk_t;
+#define UBX_CHK_MAX_LEN 100u
+enum { RX_NONE = 0, RX_NMEA = 1, RX_UBX = 2 };
+
+static bool nmea_chk_feed(nmea_chk_t *s, char c)
 {
-    char    body[84];          /* NMEA caps a sentence at 82 incl. $ and CRLF */
-    uint8_t n  = 0;
-    bool    in = false;
-
-    uint32_t t0 = millis();
-    while ((millis() - t0) < window_ms) {
-        while (Serial1.available()) {
-            int ci = Serial1.read();
-            if (ci < 0) break;
-            char c = (char)ci;
-
-            if (c == '$') { in = true; n = 0; continue; }
-            if (!in) continue;
-
-            if (c == '\r' || c == '\n') {
-                /* body + '*' + two hex digits */
-                if (n >= 4 && body[n - 3] == '*') {
-                    uint8_t sum = 0;
-                    for (uint8_t k = 0; k < (uint8_t)(n - 3); k++)
-                        sum ^= (uint8_t)body[k];
-                    int hi = nmea_hexdig(body[n - 2]);
-                    int lo = nmea_hexdig(body[n - 1]);
-                    if (hi >= 0 && lo >= 0 &&
-                        sum == (uint8_t)((hi << 4) | lo))
-                        return true;
-                }
-                in = false; n = 0;
-            } else if (n < (uint8_t)sizeof(body)) {
-                body[n++] = c;
-            } else {
-                in = false; n = 0;      /* over-long: not a sentence */
-            }
+    if (c == '$') { s->in = true; s->n = 0; return false; }
+    if (!s->in) return false;
+    if (c == '\r' || c == '\n') {
+        bool ok = false;
+        /* body + '*' + two hex digits */
+        if (s->n >= 4 && s->body[s->n - 3] == '*') {
+            uint8_t sum = 0;
+            for (uint8_t k = 0; k < (uint8_t)(s->n - 3); k++)
+                sum ^= (uint8_t)s->body[k];
+            const int hi = nmea_hexdig(s->body[s->n - 2]);
+            const int lo = nmea_hexdig(s->body[s->n - 1]);
+            ok = hi >= 0 && lo >= 0 && sum == (uint8_t)((hi << 4) | lo);
         }
-        delay(1);
+        s->in = false; s->n = 0;
+        return ok;
+    }
+    if (s->n < (uint8_t)sizeof(s->body)) {
+        s->body[s->n++] = c;
+    } else {
+        s->in = false; s->n = 0;        /* over-long: not a sentence */
     }
     return false;
+}
+
+static bool ubx_chk_feed(ubx_chk_t *s, uint8_t c)
+{
+    switch (s->st) {
+    case 0:
+        if (c == 0xB5u) s->st = 1;
+        return false;
+    case 1:
+        s->st = (c == 0x62u) ? 2 : (c == 0xB5u ? 1 : 0);
+        s->cka = 0; s->ckb = 0;
+        return false;
+    case 2: case 3: case 4:                     /* class, id, length's low byte */
+        s->cka += c; s->ckb += s->cka;
+        if (s->st == 4) s->len = c;
+        s->st++;
+        return false;
+    case 5:                                     /* length's high byte */
+        s->cka += c; s->ckb += s->cka;
+        s->len |= (uint16_t)((uint16_t)c << 8);
+        s->got = 0;
+        s->st = (s->len > UBX_CHK_MAX_LEN) ? 0 : (s->len ? 6 : 7);
+        return false;
+    case 6:                                     /* the payload */
+        s->cka += c; s->ckb += s->cka;
+        if (++s->got >= s->len) s->st = 7;
+        return false;
+    case 7:                                     /* CK_A */
+        s->st = (c == s->cka) ? 8 : (c == 0xB5u ? 1 : 0);
+        return false;
+    default:                                    /* CK_B */
+        if (c == s->ckb) { s->st = 0; return true; }
+        s->st = (c == 0xB5u) ? 1 : 0;
+        return false;
+    }
+}
+
+/* The first whole sentence or frame within the window: RX_NMEA or RX_UBX;
+ * RX_NONE when the window passes without one. */
+static uint8_t rx_talks(uint32_t window_ms)
+{
+    nmea_chk_t nm; nm.n = 0; nm.in = false;
+    ubx_chk_t  ub; memset(&ub, 0, sizeof(ub));
+    const uint32_t t0 = millis();
+    while ((millis() - t0) < window_ms) {
+        while (Serial1.available()) {
+            const int ci = Serial1.read();
+            if (ci < 0) break;
+            if (nmea_chk_feed(&nm, (char)ci)) return RX_NMEA;
+            if (ubx_chk_feed(&ub, (uint8_t)ci)) return RX_UBX;
+        }
+        gps_wait(1);
+    }
+    return RX_NONE;
 }
 
 static uint32_t detect_nmea_baud(void)
@@ -1028,16 +1343,20 @@ static uint32_t detect_nmea_baud(void)
      * sent. Chinese clones auto-baud their RX onto whatever binary poll
      * arrives and ACK it, while their NMEA TX keeps running at its own rate —
      * the ACK then names the wrong baud and the display sits on "acquiring"
-     * forever. Listening disturbs nothing: no bytes leave the STM32. */
+     * forever. Listening disturbs nothing: no bytes leave the STM32. A whole
+     * UBX frame heard counts as well as a sentence (build 72): a receiver
+     * that sends only UBX by itself is found by listening too. */
     for (uint8_t i = 0; i < N_BAUD_CANDIDATES; i++) {
         uint32_t baud = BAUD_CANDIDATES[i];
         Serial1.end();
         Serial1.begin(baud);
-        delay(50);
+        gps_wait(50);
         while (Serial1.available()) Serial1.read();
 
-        if (nmea_sentence_ok(NMEA_SWEEP_WINDOW_MS)) {
-            OUT_SERIAL.print("GPS: NMEA traffic at "); OUT_SERIAL.println(baud);
+        const uint8_t heard = rx_talks(NMEA_SWEEP_WINDOW_MS);
+        if (heard != RX_NONE) {
+            OUT_SERIAL.print(heard == RX_UBX ? "GPS: UBX traffic at " : "GPS: NMEA traffic at ");
+            OUT_SERIAL.println(baud);
             while (Serial1.available()) Serial1.read();
             return baud;
         }
@@ -1054,7 +1373,7 @@ static uint32_t detect_gps_baud(void)
         uint32_t baud = BAUD_CANDIDATES[i];
         Serial1.end();
         Serial1.begin(baud);
-        delay(50);
+        gps_wait(50);
         /* Flush any junk */
         while (Serial1.available()) Serial1.read();
 
@@ -1063,17 +1382,14 @@ static uint32_t detect_gps_baud(void)
             Serial1.write(UBX_POLL_PRT[b]);
         Serial1.flush();
 
-        /* Wait up to 350ms for any response byte */
-        uint32_t t0 = millis();
-        while ((millis() - t0) < 350) {
-            if (Serial1.available()) {
-                OUT_SERIAL.print("GPS detected at "); OUT_SERIAL.println(baud);
-                /* Flush partial response before returning */
-                delay(10);
-                while (Serial1.available()) Serial1.read();
-                return baud;
-            }
-            delay(1);
+        /* Up to 350 ms for its answer: a whole UBX frame at this rate, or a
+         * sentence - not any byte (build 72; see rx_talks()). */
+        if (rx_talks(350u) != RX_NONE) {
+            OUT_SERIAL.print("GPS detected at "); OUT_SERIAL.println(baud);
+            /* Flush partial response before returning */
+            gps_wait(10);
+            while (Serial1.available()) Serial1.read();
+            return baud;
         }
         OUT_SERIAL.print("No GPS response at "); OUT_SERIAL.println(baud);
     }
@@ -1081,6 +1397,177 @@ static uint32_t detect_gps_baud(void)
     OUT_SERIAL.println("GPS baud detect failed, defaulting to 9600");
     return 9600;
 }
+
+#ifdef GPSDO_GPS_TIMING
+/* What the receiver is, in one line (build 72). MON-VER holds no position. */
+static void gps_say_identity(bool known, const gnss_id_t *id)
+{
+    static const char *const GEN[11] = { "generation not known", "?", "?", "?", "?",
+        "u-blox 5", "u-blox 6", "u-blox 7", "u-blox M8", "u-blox F9", "u-blox M10/F10" };
+    if (!known) {
+        OUT_SERIAL.println("GPS: no MON-VER answer - the receiver's generation is not known");
+        return;
+    }
+    OUT_SERIAL.print("GPS: receiver ");
+    if (id->mod[0]) {
+        OUT_SERIAL.print(id->mod);
+    } else {
+        OUT_SERIAL.print("(model not stated), software ");
+        OUT_SERIAL.print(id->sw[0] ? id->sw : "?");
+    }
+    if (id->fw[0]) { OUT_SERIAL.print(", firmware "); OUT_SERIAL.print(id->fw); }
+    OUT_SERIAL.print(" - ");
+    OUT_SERIAL.print(GEN[id->gen <= 10u ? id->gen : 0u]);
+    OUT_SERIAL.println(id->kind == GNSS_KIND_TIMING ? ", a timing receiver"
+                     : id->kind == GNSS_KIND_OTHER  ? ", not a timing receiver"
+                                                    : ", a survey-in is tried and its answer decides");
+}
+
+/* The survey-in at boot - and, since build 72, at the end of a restart (GR)
+ * and of a set-up after the receiver lost its settings (`after` for both):
+ * this is gpsdo_gps_init()'s survey block, moved out of it as it stood. */
+static void gps_survey_start(bool after)
+{
+    /* LEA-6T/M8T: replace plain stationary mode with survey-in → Time Mode.
+     * Survey-in can be disabled at runtime (CLI "SV 0", stored in EEPROM) —
+     * handy for bench testing, where you may want plain nav mode.
+     * IMPORTANT: only SEND the survey-in start here. The progress-polling
+     * loop must NOT run before the scheduler — it uses vTaskDelay(), which
+     * hangs the system if called before vTaskStartScheduler(). Monitoring
+     * happens in vGpsTask once the scheduler is running. */
+    if (!g_svin_enabled) {
+        OUT_SERIAL.println("LEA-T: survey-in DISABLED (SV 0) — staying in nav mode");
+    } else {
+        /* What the receiver is, first (build 72): a survey goes only to a
+         * timing receiver, and only its generation's own Time Mode message.
+         * MON-VER says both on an M8 and later (FWVER "TIM ...", or an F9's
+         * "HPG ...", which is tried); a u-blox 6 names no firmware, and there
+         * its answer to TIM-SVIN decides (gpsdo_ubx_mon_core.cpp's
+         * ubxm_monver_kind()). With no MON-VER answer at all, as before: every
+         * message in turn. */
+        gnss_id_t id;
+        memset(&id, 0, sizeof(id));
+        bool known = gnss_identity(&id);
+        if (!known && g_ubx_ok) known = ubx_poll_monver(&id);
+        s_rx_gen = known ? id.gen : 0u;
+        gps_say_identity(known, &id);
+
+        /* Ask first, command second. After a warm reboot (RB) the receiver
+         * keeps its own power and its own state, so a survey completed
+         * before the reset is still valid — the position it established
+         * has not moved. Starting a fresh one there discards a result that
+         * took minutes to reach and drops the module out of Time Mode
+         * while it repeats work already done.
+         *
+         * IT NEVER FIRED (build 72, 13.11). On Marek's receiver every boot
+         * started a new survey - four out of four in his captures - and
+         * twice one finished hours before began again from 3 s: 6 to 44
+         * minutes of a navigation-mode PPS, the detector's phase noise
+         * 7.5 ns rms against 2.2 ns in Time Mode. What the receiver had said
+         * was never printed, so the logs cannot tell which of the reasons
+         * below it was; the check now covers all three, and prints the answer:
+         *   - it wanted valid=1 AND active=0, while the monitor in vGpsTask
+         *     has always taken valid=1 alone, because some firmware leaves
+         *     active up after the survey has finished;
+         *   - an answer later than the 500 ms window was lost: TIM-SVIN is
+         *     now asked a second time;
+         *   - and NAV-STATUS is asked as well: a time-only fix IS Time Mode,
+         *     whatever the survey flags say (svin_boot_decide()).
+         * The second question and NAV-STATUS go only to a receiver that has
+         * taken UBX, so a boot without one is no slower than before. This
+         * runs before the scheduler, so the polls call vTaskDelay() only once
+         * the scheduler is running. */
+        bool already_timing = false;
+        bool got = false;
+        {
+            uint32_t d0 = 0, a0 = 0;
+            bool v0 = false, act0 = false;
+            got = svin_poll(s_rx_gen, true, &d0, &a0, &v0, &act0);
+            uint8_t fix = 0; bool fix_ok = false;
+            const bool got_fix = g_ubx_ok && ubx_poll_navstatus(&fix, &fix_ok);
+
+            /* What the receiver said, before what is done about it - the
+             * line the captures of 13.11 lacked. Never its position. */
+            static const char *const FIX_NAME[6] = {
+                "none", "dead reckoning", "2D", "3D", "GPS+DR", "time-only" };
+            OUT_SERIAL.print(after ? "LEA-T: receiver now: " : "LEA-T: receiver at boot: ");
+            if (got) {
+                OUT_SERIAL.print("survey valid="); OUT_SERIAL.print((int)v0);
+                OUT_SERIAL.print(" active=");      OUT_SERIAL.print((int)act0);
+                OUT_SERIAL.print(" dur=");         OUT_SERIAL.print(d0);
+                OUT_SERIAL.print("s acc=");        OUT_SERIAL.print(a0);
+                OUT_SERIAL.print("mm");
+            } else {
+                OUT_SERIAL.print("no survey status");
+            }
+            if (got_fix) {
+                OUT_SERIAL.print(", fix ");
+                OUT_SERIAL.print(fix < 6u ? FIX_NAME[fix] : "?");
+                OUT_SERIAL.println(fix_ok ? "" : " (not OK)");
+            } else {
+                OUT_SERIAL.println(", no fix status");
+            }
+
+            /* Not a timing receiver (build 72): its firmware says so, and it
+             * neither reports a survey nor runs a time-only fix. Nothing about
+             * a survey is sent to it, and nothing is monitored. */
+            if (known && id.kind == GNSS_KIND_OTHER && !got &&
+                !(got_fix && fix_ok && fix == 5u)) {
+                OUT_SERIAL.println("LEA-T: not a timing receiver - no survey-in is sent to it; navigation mode");
+                g_svin_active = false;
+                g_svin_pending = false;
+                return;
+            }
+
+            const svin_boot_t how = svin_boot_decide(got, v0, got_fix, fix, fix_ok, after,
+                                                     after && gGps.pos_valid && gGps.time_mode);
+            if (how != SVIN_BOOT_START) {
+                already_timing = true;
+                if (how == SVIN_BOOT_SURVEYED) {
+                    OUT_SERIAL.print("LEA-T: already in Time Mode from an earlier survey (");
+                    OUT_SERIAL.print(d0);
+                    OUT_SERIAL.print("s, ");
+                    OUT_SERIAL.print(a0 / 1000u);
+                    OUT_SERIAL.println("m) - not restarting it");
+                } else {
+                    OUT_SERIAL.println("LEA-T: already in Time Mode (time-only fix) - not restarting it");
+                }
+                g_svin_active  = false;
+                g_svin_pending = false;
+                g_svin_dur     = (uint16_t)((d0 > 65535u) ? 65535u : d0);
+                g_svin_acc_m   = (uint16_t)(a0 / 1000u);
+            }
+        }
+
+        if (!already_timing) {
+            OUT_SERIAL.println("LEA-T: starting survey-in (Time Mode)");
+            if (ubx_start_survey_in(s_rx_gen)) {
+            OUT_SERIAL.println("LEA-T: survey-in command accepted");
+            } else if (s_rx_gen != 0u && s_rx_gen <= 7u && !got) {
+            /* A u-blox 6 (or 5) that refuses CFG-TMODE and has answered no
+             * TIM-SVIN is not a LEA-6T (build 72): nothing runs to monitor. */
+            OUT_SERIAL.println("LEA-T: refused, and no survey status from it - not a timing receiver; navigation mode");
+            g_svin_active = false;
+            g_svin_pending = false;
+            return;
+            } else {
+            /* No variant ACKed. The module is usually ALREADY in Time Mode
+             * (its survey config was stored in flash, e.g. via u-center), so
+             * a fresh command is rejected — but it is still timing. Monitor
+             * anyway: TIM-SVIN polling reports the stored survey's progress;
+             * if the module is merely in nav mode the poll finds nothing and
+             * the monitor stops itself. */
+            OUT_SERIAL.println("LEA-T: no start command ACKed — module may already be timing");
+            OUT_SERIAL.println("LEA-T: monitoring via TIM-SVIN");
+            }
+            /* Ask vGpsTask to poll TIM-SVIN once the scheduler runs. */
+            g_svin_active = true;
+            g_svin_pending = true;
+            g_svin_dur = 0; g_svin_acc_m = 0;
+        }   /* if (!already_timing) */
+    }
+}
+#endif
 
 /*
  * gpsdo_gps_init — robust GPS hardware initialisation for budget modules
@@ -1111,7 +1598,10 @@ static uint32_t detect_gps_baud(void)
 #define GPSDO_PREFER_38400
 
 
-void gpsdo_gps_init(void)
+/* The set-up itself (build 72: gpsdo_gps_init()'s body). False when the
+ * receiver was left at the baud probe: no answer to it, or a clone under
+ * GPSDO_FAKE_UBLOX. */
+static bool gps_setup(bool restart)
 {
     OUT_SERIAL.println("GPS init: probing baud rate...");
 
@@ -1128,7 +1618,7 @@ void gpsdo_gps_init(void)
         Serial1.begin(9600);
         flush_rx(200);
         OUT_SERIAL.println("GPS init done (no UBX config applied)");
-        return;
+        return false;
     }
 
     /* Ensure Serial1 is open at the confirmed working baud */
@@ -1150,7 +1640,7 @@ void gpsdo_gps_init(void)
      * algo-12 limits were sized for) and qErr. */
     OUT_SERIAL.println("GPS: clone/compatible module — baud probe only, no UBX config");
     OUT_SERIAL.println("GPS init done");
-    return;
+    return false;
 #endif
 
     /* ---- Step 2: silence noisy NMEA sentences ----
@@ -1171,70 +1661,16 @@ void gpsdo_gps_init(void)
     /* ---- Step 3: send UBX-CFG-NAV5 at working baud ---- */
     OUT_SERIAL.print("GPS: sending UBX config at "); OUT_SERIAL.print(working_baud); OUT_SERIAL.println(" baud");
     bool cfg_ok = ubx_config();
+    /* The receiver takes UBX, so gpsdo_gnss.cpp may poll it and set what the
+     * operator asks for (build 72). Never set on the paths above that return
+     * early - no answer to the probe, a clone under GPSDO_FAKE_UBLOX - which
+     * therefore still get nothing but the probe. */
+    if (nmea_ok > 0u || cfg_ok) g_ubx_ok = true;
 
 #ifdef GPSDO_GPS_TIMING
-    /* LEA-6T/M8T: replace plain stationary mode with survey-in → Time Mode.
-     * Survey-in can be disabled at runtime (CLI "SV 0", stored in EEPROM) —
-     * handy for bench testing, where you may want plain nav mode.
-     * IMPORTANT: only SEND the survey-in start here. The progress-polling
-     * loop must NOT run before the scheduler — it uses vTaskDelay(), which
-     * hangs the system if called before vTaskStartScheduler(). Monitoring
-     * happens in vGpsTask once the scheduler is running. */
-    if (!g_svin_enabled) {
-        OUT_SERIAL.println("LEA-T: survey-in DISABLED (SV 0) — staying in nav mode");
-    } else {
-        /* Ask first, command second. After a warm reboot (RB) the receiver
-         * keeps its own power and its own state, so a survey completed
-         * before the reset is still valid — the position it established
-         * has not moved. Starting a fresh one there discards a result that
-         * took minutes to reach and drops the module out of Time Mode
-         * while it repeats work already done.
-         *
-         * TIM-SVIN reports valid=1 with active=0 exactly when the receiver
-         * is in Time Mode with a finished survey behind it — the condition
-         * worth skipping for. This runs before the scheduler, so
-         * ubx_poll_svin() calls vTaskDelay() only once the scheduler is
-         * running. */
-        bool already_timing = false;
-        {
-            uint32_t d0 = 0, a0 = 0;
-            bool v0 = false, act0 = false;
-            bool got = ubx_poll_svin(&d0, &a0, &v0, &act0);
-            if (!got) got = ubx_poll_svin_nav(&d0, &a0, &v0, &act0);
-            if (got && v0 && !act0) {
-                already_timing = true;
-                OUT_SERIAL.print("LEA-T: already in Time Mode from an earlier survey (");
-                OUT_SERIAL.print(d0);
-                OUT_SERIAL.print("s, ");
-                OUT_SERIAL.print(a0 / 1000u);
-                OUT_SERIAL.println("m) - not restarting it");
-                g_svin_active  = false;
-                g_svin_pending = false;
-                g_svin_dur     = (uint16_t)((d0 > 65535u) ? 65535u : d0);
-                g_svin_acc_m   = (uint16_t)(a0 / 1000u);
-            }
-        }
-
-        if (!already_timing) {
-            OUT_SERIAL.println("LEA-T: starting survey-in (Time Mode)");
-            if (ubx_start_survey_in()) {
-            OUT_SERIAL.println("LEA-T: survey-in command accepted");
-            } else {
-            /* No variant ACKed. The module is usually ALREADY in Time Mode
-             * (its survey config was stored in flash, e.g. via u-center), so
-             * a fresh command is rejected — but it is still timing. Monitor
-             * anyway: TIM-SVIN polling reports the stored survey's progress;
-             * if the module is merely in nav mode the poll finds nothing and
-             * the monitor stops itself. */
-            OUT_SERIAL.println("LEA-T: no start command ACKed — module may already be timing");
-            OUT_SERIAL.println("LEA-T: monitoring via TIM-SVIN");
-            }
-            /* Ask vGpsTask to poll TIM-SVIN once the scheduler runs. */
-            g_svin_active = true;
-            g_svin_pending = true;
-            g_svin_dur = 0; g_svin_acc_m = 0;
-        }   /* if (!already_timing) */
-    }
+    /* The survey-in: at boot here, before the upgrade to 38400, as it always
+     * was. A restart (GR) starts it after the operator's settings instead. */
+    if (!restart) gps_survey_start(false);
 #endif
 
     /* ---- Step 3: optional upgrade to 38400 ---- */
@@ -1245,7 +1681,7 @@ void gpsdo_gps_init(void)
         /* Suppress VTG to reduce traffic during switch */
         Serial1.print("$PUBX,40,VTG,0,0,0,0,0,0*5E\r\n");
         Serial1.flush();
-        delay(50);
+        gps_wait(50);
         flush_rx(50);
 
         /* PUBX,41: request switch to 38400
@@ -1253,24 +1689,23 @@ void gpsdo_gps_init(void)
          * PUBX,41,1,0003,0003,38400,0 → XOR = 0x24 */
         Serial1.print("$PUBX,41,1,0003,0003,38400,0*24\r\n");
         Serial1.flush();
-        delay(200);    /* > longest NMEA sentence at 9600 baud (~82 ms) */
+        gps_wait(200); /* > longest NMEA sentence at 9600 baud (~82 ms) */
 
         /* Reopen and probe to verify the switch succeeded */
         Serial1.end();
         Serial1.begin(38400);
         flush_rx(100);
 
-        /* Verify: send a UBX-CFG-PRT poll and check for any response */
+        /* Verify: a UBX-CFG-PRT poll, and its answer at 38400 - a whole frame,
+         * or a sentence from a receiver that switched but answers no UBX; not
+         * any byte (build 72): the old rate's stream heard at 38400 is bytes
+         * too, and passed for an answer. Over at the first one; a receiver
+         * that refused the switch costs the whole window, 1.1 s. */
         for (uint8_t b = 0; b < sizeof(UBX_POLL_PRT); b++)
             Serial1.write(UBX_POLL_PRT[b]);
         Serial1.flush();
 
-        bool switched = false;
-        uint32_t t0 = millis();
-        while ((millis() - t0) < 400) {
-            if (Serial1.available()) { switched = true; break; }
-            delay(5);
-        }
+        const bool switched = rx_talks(NMEA_SWEEP_WINDOW_MS) != RX_NONE;
         flush_rx(50);
 
         if (switched) {
@@ -1278,7 +1713,7 @@ void gpsdo_gps_init(void)
             /* If ubx_config failed at the original baud, retry at 38400 */
             if (!cfg_ok) {
                 OUT_SERIAL.println("GPS: retrying UBX config at 38400");
-                ubx_config();
+                if (ubx_config()) g_ubx_ok = true;
             }
         } else {
             /* Switch did not take — fall back to working_baud */
@@ -1302,10 +1737,322 @@ void gpsdo_gps_init(void)
     /* Enable UBX-TIM-TP (0x0D 0x01) so we receive per-pulse qErr for the
      * sawtooth correction. Harmless if unused; the sniffer only acts on it
      * when SAW is on. Works on 6T/M8T/F9T (same message id). */
-    if (ubx_send_cfg_msg(0x0D, 0x01, 1))
+    if (ubx_send_cfg_msg(0x0D, 0x01, 1)) {
+        g_ubx_ok = true;
         OUT_SERIAL.println("GPS: UBX-TIM-TP enabled (sawtooth qErr)");
-    else
+    } else
         OUT_SERIAL.println("GPS: TIM-TP enable not ACKed (receiver may lack it)");
 
     OUT_SERIAL.println("GPS init done");
+    return true;
+}
+
+void gpsdo_gps_init(void)
+{
+    (void)gps_setup(false);
+}
+
+/* ======================================================================
+ * GR: the receiver restart (build 72)
+ * ======================================================================
+ *
+ * Asked for on the command line (GR [HOT|WARM|COLD]), done here in the GPS
+ * task, the one that owns the receiver's UART:
+ *
+ *   1. a second of the usual reading first, so that the control task - which
+ *      takes gnss_restart_busy() for a lost reference - is in holdover before
+ *      the pulses stop;
+ *   2. UBX-CFG-RST, a controlled software reset, with the start asked for:
+ *      hot (navBbrMask 0000: everything kept), warm (0001: the ephemerides
+ *      go) or cold (FFFF: all of it). The receiver does not acknowledge it.
+ *      It comes back with the configuration it keeps in its own storage -
+ *      its baud rate with it - and with nothing this firmware wrote to its
+ *      RAM;
+ *   3. the set-up as at boot (gps_setup()): the baud probe, the NMEA, the
+ *      stationary mode, 38400, TIM-TP;
+ *   4. then GE GC CD GNSS (gpsdo_gnss.cpp), read and written as at boot, and
+ *      the three integrity polls, so that the report is fresh at once;
+ *   5. and the survey-in last, with SVT / SVA as they are now: after the
+ *      systems, whose change can restart the receiver's tracking. At boot it
+ *      is the other way round, as it always was - the survey is started
+ *      before the scheduler, the settings once it has finished.
+ *
+ * A receiver that has taken no UBX command since boot - a clone, or one that
+ * did not answer - is not sent the reset, only set up again: which also finds
+ * a receiver that was not there at boot. The frequency averages are flushed
+ * at the end: the pulses stopped and came back while this ran. Never the
+ * position - in the console, or anywhere else.
+ *
+ * start 0 is the same without the reset (build 72): a receiver that has lost
+ * its settings by itself (gps_resetup_due() below) - it has done the reset -
+ * is set up again, its survey decided as after a GR. */
+static void gps_drain_for(uint32_t ms)
+{
+    const uint32_t t0 = millis();
+    do {
+        while (Serial1.available()) {
+            const uint8_t c = (uint8_t)Serial1.read();
+            gps.encode(c);
+            ubx_timtp_feed(c);
+            gnss_feed(c);
+        }
+        gps_wait(GPS_YIELD_MS);
+    } while ((uint32_t)(millis() - t0) < ms);
+}
+
+static void gps_restart_run(uint8_t start, uint8_t why)
+{
+    static const char *const NAME[4] = { "?", "hot", "warm", "cold" };
+    static const uint16_t BBR[4] = { 0x0000u, 0x0000u, 0x0001u, 0xFFFFu };
+    const bool again = (start == 0u);          /* set up again, no reset (build 72) */
+    if (start > GNSS_START_COLD) start = GNSS_START_HOT;
+    const uint32_t t0 = millis();
+    const bool had_ubx = g_ubx_ok;
+    if (again) {
+        OUT_SERIAL.println("GNSS: setting the receiver up again as at boot - the loop holds over meanwhile");
+    } else {
+        OUT_SERIAL.print("GNSS restart: ");
+        OUT_SERIAL.print(NAME[start]);
+        OUT_SERIAL.println(" start - holdover first");
+    }
+    gps_drain_for(1000u);                                     /* 1 */
+    gnss_restart_begin();
+#ifdef GPSDO_UBX_CONFIG
+    if (again) {
+        /* nothing to reset: the receiver has done that itself */
+    } else if (had_ubx) {                                     /* 2 */
+        uint8_t m[8 + 4] = { 0xB5, 0x62, 0x06, 0x04, 0x04, 0x00,
+                             (uint8_t)(BBR[start] & 0xFFu), (uint8_t)(BBR[start] >> 8),
+                             0x01,          /* resetMode: controlled software reset */
+                             0x00, 0x00, 0x00 };
+        ubx_cksum(m, sizeof(m));
+        send_ubx(m, sizeof(m));
+        OUT_SERIAL.println("GNSS restart: UBX-CFG-RST sent (controlled software reset)");
+    } else {
+        OUT_SERIAL.println("GNSS restart: the receiver has taken no UBX command - set up again, not reset");
+    }
+#endif
+    g_ubx_ok = false;                       /* until it takes a command again */
+    g_svin_active = false; g_svin_pending = false; g_svin_background = false;
+    g_svin_dur = 0; g_svin_acc_m = 0;
+    s_svin_run_min_s = 0; s_svin_run_acc_mm = 0; s_svin_now_mm = 0;
+#ifdef GPSDO_GPS_TIMING
+    svin_monitor_reset();
+#endif
+    if (!again) gps_wait(1500u);            /* it starts again */
+    const bool setup = gps_setup(true);                       /* 3 */
+    if (setup && g_ubx_ok) {                                  /* 4 */
+        const uint32_t t1 = millis();
+        while (gnss_busy() && (uint32_t)(millis() - t1) < 20000u) {
+            gps_drain_for(GPS_YIELD_MS);
+            gnss_tick();
+        }
+        gnss_poll_all();
+        gps_drain_for(1200u);
+    }
+#ifdef GPSDO_GPS_TIMING
+    if (setup) gps_survey_start(true);                        /* 5 */
+#endif
+    if (xSemaphoreTake(xFreqMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+        gFreq.flush_requested = true;
+        xSemaphoreGive(xFreqMutex);
+    }
+    const uint32_t end = millis() ? millis() : 1u;
+    if (again) {
+        s_rs_last_why = why;
+        s_rs_end_ms   = end;
+        s_rs_took_ms  = end - t0;
+        if (s_rs_count < 0xFFFFu) s_rs_count++;
+    } else {
+        s_gr_start   = start;
+        s_gr_answer  = g_ubx_ok;
+        s_gr_end_ms  = end;
+        s_gr_took_ms = end - t0;
+        if (s_gr_count < 0xFFFFu) s_gr_count++;
+    }
+    /* A set-up asked for meanwhile is this one; the NMEA is watched afresh. */
+    s_rs_why = 0;
+    s_watch_last = millis();
+    s_watch_seen = true;
+    s_gr_busy = false;
+    OUT_SERIAL.print(again ? "GNSS: set up again in " : "GNSS restart: done in ");
+    OUT_SERIAL.print(((end - t0) + 500u) / 1000u);
+    OUT_SERIAL.println(g_ubx_ok ? " s" : " s - but the receiver has taken no UBX command since");
+}
+
+bool gnss_restart_request(uint8_t start)
+{
+    if (start < GNSS_START_HOT || start > GNSS_START_COLD) return false;
+    bool ok = false;
+    vTaskSuspendAll();
+    if (!s_gr_busy) { s_gr_busy = true; s_gr_req = start; ok = true; }
+    (void)xTaskResumeAll();
+    return ok;
+}
+
+bool gnss_restart_busy(void) { return s_gr_busy; }
+
+/* ======================================================================
+ * A receiver that has lost its settings (build 72)
+ * ======================================================================
+ *
+ * Everything this firmware sets in the receiver - the NMEA it quietens, the
+ * stationary mode, 38400 baud, TIM-TP, Time Mode, GE GC CD GNSS - lives in
+ * the receiver's RAM. A receiver that restarts by itself (a dip in its
+ * supply, its own watchdog, a command from elsewhere) comes back on what it
+ * keeps in its own storage, and nothing told the firmware so. Seen on the
+ * bench on 19.11: the receiver restarted 88 s after power-on, dropped the
+ * survey-in it had begun and sent no TIM-TP from then on; the night ran in
+ * navigation mode without the sawtooth correction, at five times the phase
+ * noise of Time Mode. Three signs now ask for the set-up again:
+ *   RS_SURVEY  the survey it was running stopped without a position (the
+ *              survey's monitor);
+ *   RS_UPTIME  its uptime, NAV-STATUS's msss (polled every 10 s with the
+ *              integrity polls), came back short of the clock
+ *              (gpsdo_gnss.cpp);
+ *   RS_SILENT  no NMEA sentence for 10 s: it came back at the baud rate it
+ *              keeps, not the one this firmware set - or it is gone, and the
+ *              baud probe says so.
+ * The set-up is GR's without the reset (gps_restart_run(0)): as at boot, GE
+ * GC CD GNSS, and - on a timing receiver not in Time Mode - a new survey-in,
+ * the loop holding over meanwhile. Not during a calibration, which needs the
+ * pulses: it waits for the end. Not within 10 min of the last one, so that a
+ * receiver that keeps restarting is not kept in set-ups. Never the position. */
+#define RS_SILENT_MS  10000u
+#define RS_GAP_MS     600000u
+static bool s_rs_waited = false;            /* the wait said once */
+
+static void gps_resetup_ask(uint8_t why)
+{
+    static const char *const WHY[4] = { "?", "it stopped its survey-in without a position",
+                                        "it has restarted (its uptime went back)",
+                                        "no NMEA from it for 10 s" };
+    if (s_rs_why) return;                   /* asked already: one set-up does it */
+    s_rs_why = why;
+    s_rs_waited = false;
+    OUT_SERIAL.print("GNSS: the receiver has lost its settings - ");
+    OUT_SERIAL.println(WHY[why <= RS_SILENT ? why : 0u]);
+}
+
+/* For the GPS task, every pass: true when it has run the set-up. */
+static bool gps_resetup_due(void)
+{
+    if (!s_rs_why) return false;
+    const uint32_t now = millis();
+    const bool calib = g_calib_active;
+    const bool soon  = s_rs_count != 0u && (uint32_t)(now - s_rs_end_ms) < RS_GAP_MS;
+    if (calib || soon) {
+        if (!s_rs_waited) {
+            s_rs_waited = true;
+            if (calib) {
+                OUT_SERIAL.println("GNSS: it is set up again once the calibration is over");
+            } else {
+                OUT_SERIAL.print("GNSS: it is set up again 10 min after the last time, in ");
+                OUT_SERIAL.print((RS_GAP_MS - (now - s_rs_end_ms) + 59999u) / 60000u);
+                OUT_SERIAL.println(" min");
+            }
+        }
+        return false;
+    }
+    bool mine = false;
+    vTaskSuspendAll();
+    if (!s_gr_busy) { s_gr_busy = true; mine = true; }
+    (void)xTaskResumeAll();
+    if (!mine) return false;                /* a GR asked for meanwhile does all of this */
+    gps_restart_run(0u, s_rs_why);
+    return true;
+}
+
+/* The GPS task, every pass, once the stream has been read: `fresh` when a
+ * sentence was decoded in it. */
+static void gps_watch(bool fresh)
+{
+    const uint32_t now = millis();
+    if (fresh) { s_watch_last = now; s_watch_seen = true; }
+    if (gnss_receiver_restarted()) gps_resetup_ask(RS_UPTIME);
+    if (s_watch_seen && (uint32_t)(now - s_watch_last) > RS_SILENT_MS) {
+        s_watch_seen = false;               /* once; a set-up arms it again */
+        gps_resetup_ask(RS_SILENT);
+    }
+}
+
+/* What was done to the receiver in the GPS tunnel was meant: its uptime and
+ * its survey are taken afresh from here, not held against what they were. */
+static void gps_tunnel_done(void)
+{
+    gnss_uptime_forget();
+    s_watch_last = millis();
+#ifdef GPSDO_GPS_TIMING
+    svin_seen_active = false;
+    svin_dropped = 0;
+#endif
+}
+
+/* ---- the survey-in and the last restart, as SV / SVT / SVA / GI print them */
+#ifdef GPSDO_GPS_TIMING
+static void put_mm(char *b, size_t n, uint32_t mm)
+{
+    snprintf(b, n, "%lu.%03lu m", (unsigned long)(mm / 1000u), (unsigned long)(mm % 1000u));
+}
+#endif
+
+void gnss_survey_report(void (*putln)(const char *))
+{
+    char l[112];
+#ifdef GPSDO_GPS_TIMING
+    char m1[16], m2[16];
+    const uint32_t lim_s = gnss_svin_min_s(), lim_mm = gnss_svin_acc_mm();
+    putln(g_svin_enabled ? "GNSS survey-in (SV): on" : "GNSS survey-in (SV): off - navigation mode");
+    put_mm(m1, sizeof(m1), lim_mm);
+    snprintf(l, sizeof(l), "  limits: SVT %lu s%s, SVA %s%s", (unsigned long)lim_s,
+             g_svin_min_s ? "" : " (build default)", m1, g_svin_acc_mm ? "" : " (build default)");
+    putln(l);
+    if (s_gr_busy) {
+        putln("  now: the receiver is restarting (GR)");
+    } else if (g_svin_active) {
+        put_mm(m1, sizeof(m1), s_svin_now_mm);
+        snprintf(l, sizeof(l), "  now: surveying, %u s, %s", (unsigned)g_svin_dur, m1);
+        putln(l);
+    } else if (g_svin_background) {
+        putln("  now: the receiver is still surveying - the monitor stopped at its time limit");
+    } else if (gGps.time_mode) {
+        putln("  now: Time Mode (time-only fix)");
+    } else {
+        putln("  now: no survey under way - navigation mode");
+    }
+    if ((g_svin_active || g_svin_background) && s_svin_run_min_s &&
+        (s_svin_run_min_s != lim_s || s_svin_run_acc_mm != lim_mm)) {
+        put_mm(m2, sizeof(m2), s_svin_run_acc_mm);
+        snprintf(l, sizeof(l), "  this survey runs to %lu s, %s - the new limits at the next (GR, or a reboot)",
+                 (unsigned long)s_svin_run_min_s, m2);
+        putln(l);
+    }
+#else
+    putln("GNSS survey-in: not in this build (GPSDO_GPS_TIMING is off)");
+#endif
+    if (s_gr_busy) {
+        putln("GNSS restart (GR): under way");
+    } else if (!s_gr_count) {
+        putln("GNSS restart (GR): none since boot");
+    } else {
+        static const char *const NAME[4] = { "?", "hot", "warm", "cold" };
+        const uint32_t ago = (millis() - s_gr_end_ms) / 1000u;
+        snprintf(l, sizeof(l), "GNSS restart (GR): last %lu %s ago, %s start, took %lu s%s; %u since boot",
+                 (unsigned long)(ago < 120u ? ago : ago / 60u), ago < 120u ? "s" : "min",
+                 NAME[s_gr_start <= GNSS_START_COLD ? s_gr_start : 0], (unsigned long)((s_gr_took_ms + 500u) / 1000u),
+                 s_gr_answer ? "" : ", no UBX answer after it", (unsigned)s_gr_count);
+        putln(l);
+    }
+    /* A receiver that lost its settings, set up again (build 72). */
+    if (s_rs_count) {
+        static const char *const WHY[4] = { "?", "its survey-in had stopped", "it had restarted",
+                                            "no NMEA for 10 s" };
+        const uint32_t ago = (millis() - s_rs_end_ms) / 1000u;
+        snprintf(l, sizeof(l), "  set up again (lost settings): last %lu %s ago, %s, took %lu s; %u since boot",
+                 (unsigned long)(ago < 120u ? ago : ago / 60u), ago < 120u ? "s" : "min",
+                 WHY[s_rs_last_why <= RS_SILENT ? s_rs_last_why : 0], (unsigned long)((s_rs_took_ms + 500u) / 1000u),
+                 (unsigned)s_rs_count);
+        putln(l);
+    }
+    if (s_rs_why) putln("  set up again (lost settings): asked for - waiting for a calibration, or 10 min since the last");
 }

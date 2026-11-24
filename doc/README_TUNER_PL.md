@@ -2,6 +2,8 @@
 
 [English](README_TUNER_EN.md) | **Polski** | [Español](README_TUNER_ES.md)
 
+📄 PDF: [English](README_TUNER_EN.pdf) · [Polski](README_TUNER_PL.pdf) · [Español](README_TUNER_ES.pdf)
+
 📖 [Strona projektu](../README.md) · [README](README_PL.md) · Instrukcja: [MD](MANUAL_PL.md) · [PDF](MANUAL_PL.pdf)
 
 Konsola na PC do strojenia pętli na żywo i obserwowania, co robi: trzy
@@ -43,22 +45,24 @@ dostępne, gdyby trzeba było odczytać komunikat błędu.
 Tuner ma `TOOL_VERSION` śledzące wydanie firmware, dla którego powstał. Przy
 połączeniu odczytuje wersję z płytki i porównuje:
 
-- **zgodność** — pasek stanu pokazuje całą tożsamość płytki, na ile ją podała:
+**Zgodność** — pasek stanu pokazuje całą tożsamość płytki, na ile ją podała:
 
-  ```
-  connected — firmware v1.08.71rt  2026-10-29 23:34  CRC 8EED4610
-  ```
+```
+connected — firmware v1.10.73rt  2026-11-22 10:59  CRC 6BF4FFFE
+```
 
-  Te trzy fakty odpowiadają na różne pytania. **Wersja** mówi, jakim protokołem
-  tuner rozmawia. **Build** — od builda 56 w samej nazwie, `.71rt` (sam build
-  56 pisał `-rt56`); starszy firmware (`v1.07-rtos`) podaje go osobno i linia pokazuje `build N` — i czas
-  kompilacji mówią, z którego drzewa źródeł to pochodzi. **CRC** mówi, który binarny obraz naprawdę działa, i jako jedyne nie
-  może być nieaktualne — płytka liczy je z własnego flasha przy starcie, więc
-  pozostaje uczciwe nawet wtedy, gdy builder Arduino użyje ponownie starego
-  pliku obiektowego, a znacznik czasu tego nie odnotuje. Wszystko poza wersją
-  jest opcjonalne: starszy firmware odpowiada na `V` samą nazwą i linia po
-  prostu mówi mniej.
-- **niezgodność** — pasek stanu i monitor surowy mówią o tym wprost
+Te trzy fakty odpowiadają na różne pytania. **Wersja** mówi, jakim protokołem
+tuner rozmawia. **Build** — od builda 56 w samej nazwie, `.73rt` (sam build 56
+pisał `-rt56`); starszy firmware (`v1.07-rtos`) podaje go osobno i linia
+pokazuje `build N` — i czas kompilacji mówią, z którego drzewa źródeł to
+pochodzi. **CRC** mówi, który binarny obraz naprawdę działa, i jako jedyne nie
+może być nieaktualne — płytka liczy je z własnego flasha przy starcie, więc
+pozostaje uczciwe nawet wtedy, gdy builder Arduino użyje ponownie starego pliku
+obiektowego, a znacznik czasu tego nie odnotuje. Wszystko poza wersją jest
+opcjonalne: starszy firmware odpowiada na `V` samą nazwą i linia po prostu mówi
+mniej.
+
+**Niezgodność** — pasek stanu i monitor surowy mówią o tym wprost.
 
 Niezgodność nie jest błędem krytycznym i tuner nadal rozmawia z płytką, ale
 należy się spodziewać dziwnie czytanych pól albo odrzucanych komend: starszy
@@ -71,19 +75,76 @@ nigdy nie widziała. Używaj pary, która przyszła razem.
 
 | Zakładka | Przeznaczenie |
 |----------|---------------|
-| **PID algo 3-9** | Kp / Ki / Kd / I_LIMIT dla algorytmów częstotliwościowych |
-| **LTIC (algo 10)** | PID per stan trójstopniowej pętli fazowej, kalibracja detektora oraz okno uśredniania członu tłumiącego (`FAD` / `FAL`, per stan) |
-| **LTIC-Lars (algo 11)** | Parametry ciągłej pętli PI (`LG`, `LD`, `LTC`, …) |
-| **LTIC-MLA (algo 12)** | Dwa skalary (`MG`, `MR`) i jedenaście limitów fazy per poziom |
-| **Calibration** | `LC`, `CT` i stałe detektora |
+| **PID algo 3-9** | Strona dla każdego algorytmu, wybieranego u góry jak na zakładce LTIC (build 72), z jego nazwą, kilkoma słowami o tym, co robi, i tylko jego ustawieniami: Kp / Ki / Kd / I_LIMIT dla 3-7, I_LIMIT i `BC` / `BS` mieszania dla 8, I_LIMIT i `NS` dla 9. To, co płytka podała przy połączeniu, wypełnia pola przy wyborze algorytmu |
+| **LTIC (algo 10-13)** | Strona dla każdego algorytmu, wybieranego u góry (build 72). 10: PID per stan trójstopniowej pętli fazowej, kalibracja detektora oraz okno uśredniania członu tłumiącego (`FAD` / `FAL`, per stan); 11: parametry ciągłej pętli PI (`LG`, `LD`, `LTC`, …); 12: dwa skalary (`MG`, `MR`) i jedenaście limitów fazy per poziom; 13: `KR`, `KQ`, `KT`, `KC` i `KF` filtra Kalmana oraz to, co mówi `KL`. Wybór strony niczego nie wysyła i idzie za płytką, gdy ta zmieni algorytm; **Make active** wysyła `LA`, po pytaniu |
+| **Calibration** | Stałe detektora (`LNV`, `LZO`, `LRN`, `LCV`, `LAT`, `LIV`, `LPOL`): Read (`LL`), Save (`ES LTIC`). Pod nimi, tylko do odczytu (build 72), zworka zakresu EFC tak, jak podaje ją `SPAN`: położenie, w którym jest, i dla FULL i REDUCED to, co zmierzył tam `CT` — K w mHz/LSB i w LSB/Hz oraz punkt zerowy — z ich stosunkiem i parą kodów; odczytywane przy połączeniu i ponownie po komunikacie `SPAN:` albo po zakończeniu `CT` |
+| **GNSS** | Odbiornik i jego survey-in (build 72): systemy, maski, opóźnienia, usterki, które uruchamiają holdover, `SV` / `SVT` / `SVA`; **Send and restart**; to, co mówi moduł |
 | **Raw monitor** | Wszystko, co wysyła płytka, bez parsowania |
 | **Help** | Pełny wykaz komend firmware |
 
+Zakładki układają się w rzędach (build 72), w tylu, ilu wymaga szerokość okna,
+więc nowa zakładka nigdy nie chowa się za strzałkami przewijania; każda zostaje
+na swoim miejscu, gdy wybierasz inną — rzędy nie zamieniają się miejscami, jak
+w wielorzędowych zakładkach samego Windowsa. `Ctrl+Tab` i `Ctrl+Shift+Tab`
+przechodzą między nimi.
+
 Każda grupa parametrów jest odczytywana przy połączeniu, więc panele startują
-wypełnione, a nie puste. Zakładki idą wg numerów algorytmów. Komendy opisujące
-płytkę, nie pętlę — skale toru wyjściowego (`DV`, `AV`, `VS`), zworka zakresu
-EFC (`SPAN`), podświetlenie (`BL`) — nie mają własnej zakładki: przechodzą
-przez pole komend, a zakładka **Help** dokumentuje je razem z resztą.
+wypełnione, a nie puste — gdy płytka skończy start. Płytka tuż po resecie (jej
+port USB wraca razem z nim, a firmware czeka na PC do 3 s) jest odczytywana,
+gdy przyjdzie jej pierwszy raport i przez 1,5 s nie pojawi się żadna linia
+startowa (bez żadnego raportu, np. jeszcze bez PPS, po 8 s bez takiej linii),
+więc odpowiedzi nie mieszają się z liniami startu; płytka już pracująca — 1,5 s
+po połączeniu. Reset zauważony w trakcie połączenia (przez Bluetooth albo
+przejściówkę UART połączenie go przeżywa) oznacza ponowny odczyt w ten sam
+sposób. Zakładki idą wg numerów algorytmów. Komendy opisujące płytkę, nie
+pętlę — skale toru wyjściowego (`DV`, `AV`, `VS`), podświetlenie (`BL`) — nie
+mają własnej zakładki: przechodzą przez pole komend, a zakładka **Help**
+dokumentuje je razem z resztą. Zworkę zakresu EFC przestawia się na samej
+płytce: zakładka **Calibration** pokazuje, co mówi o niej `SPAN` (build 72),
+a `SPAN CLR` przechodzi przez pole komend.
+
+Komendy idą do płytki pojedynczo, co najmniej 150 ms jedna po drugiej, tak samo
+z przycisku, jak z pola komend (build 72): seria — **Read all** na stronie
+algo 12 to 15 komend — trwa dwie, trzy sekundy, a płytka odpowiada na każdą,
+zanim przyjdzie następna. Wysłane naraz, jak wcześniej, ostatnie komendy serii
+mogły zostać bez odpowiedzi.
+
+### Zakładka GNSS (build 72)
+
+Odbiornik z poziomu tunera: ustawienia z sekcji 4.8 instrukcji — systemy
+(`GNSS`), maska elewacji i próg C/N0 (`GE`, `GC`), opóźnienia kabla
+i użytkownika (`CD`) oraz usterki, które uruchamiają holdover (`GI`) —
+i ustawienia survey-in (`SV`, `SVT`, `SVA`). Pole *module's own* albo
+*build default* obok ustawienia wysyła jego `OFF` albo `DEF`. Zakładka wymaga
+firmware'u z buildu 72 lub nowszego (wydanego jako v1.10); starszy odpowiada
+`Unknown command` i zakładka to sygnalizuje.
+
+Zakładka wypełnia się sama z raportu, który drukuje `GI`: przy połączeniu, po
+**Read** i po restarcie. **Send and restart** pokazuje, co wyśle — tylko
+ustawienia różniące się od tych, które ma płytka, bo każde zapisuje się na
+płytce w chwili ustawienia — pyta, wysyła je i restartuje moduł (`GR`) ze
+startem wybranym obok: **Hot start** zachowuje to, co moduł wie o niebie,
+i wraca po kilku sekundach, **Warm start** zapomina efemerydy, **Cold start**
+zapomina wszystko (to zalecenie u-bloksa po wyłączeniu któregoś systemu). Pętla
+jest w holdoverze, dopóki moduł nie wróci; jest on konfigurowany od nowa jak
+przy starcie i rozpoczyna się nowy survey-in z limitami z zakładki, w trybie
+nawigacyjnym aż do jego końca. **Restart only** restartuje moduł, niczego nie
+wysyłając. Linia stanu podaje, kiedy moduł wrócił, a to, co płytka mówiła
+w międzyczasie, jest pod raportem.
+
+Gdy płytka stwierdzi, że moduł sam stracił ustawienia, i skonfiguruje go od nowa
+(build 72, instrukcja 4.8), zakładka śledzi to tak jak restart: linia stanu
+o tym mówi, to, co płytka mówi w międzyczasie, trafia pod raport, a po wszystkim
+`GI` jest czytane ponownie — ustawienia na zakładce zostają, jakie były, łącznie
+ze zmianami jeszcze niewysłanymi. **Last restart** podaje też, kiedy to było
+ostatnio i dlaczego.
+
+**What the module says** pokazuje moduł, jego firmware i protokół (`MON-VER`),
+antenę, stan zakłóceń i spoofingu, aktywne usterki, to, z czym moduł teraz
+pracuje, survey-in, ostatni restart i satelity w użyciu. Pozycja nie jest
+pokazywana nigdy: satelity to wyłącznie ich liczba i HDOP z telemetrii, a każda
+linia na zakładce przechodzi przez filtr **Redact position**, niezależnie od
+stanu tego pola.
 
 ---
 
@@ -137,6 +198,54 @@ później na wykres.
 
 **About** odtwarza animację startową, bez powodu innego niż przyjemność.
 
+### Jasny i ciemny (build 72)
+
+**Theme** na końcu tego samego paska ustala kolory okna. **Auto** idzie za
+domyślnym trybem aplikacji ustawionym w systemie, jasnym albo ciemnym;
+**Light** i **Dark** obowiązują niezależnie od systemu. Windows 11 sam daje
+tunerowi ciemny tryb, a Windows 10 nie: tam tuner rysuje ciemny tryb sam, razem
+z paskiem tytułu. Wybór jest zapamiętywany na następne uruchomienie (w Windows
+w `%APPDATA%\jmnlabs\gpsdo_tuner.ini`); wykresy są ciemne w obu trybach.
+
+### Maksymalizacja wykresu
+
+Kliknij dowolny wykres, a zajmie całe okno: dwa pozostałe wykresy i panel
+sterowania znikają. Kliknij go ponownie albo naciśnij Esc, a wszystko wraca
+tak, jak było. Robi to tylko kliknięcie — przeciąganie nadal przesuwa, kółko
+nadal powiększa, a prawy przycisk nadal otwiera własne menu wykresu.
+
+### Gdy sprawdzenie flasha na płytce się nie uda
+
+Od firmware'u build 72 płytka sprawdza przy starcie własny program (instrukcja,
+2.6). Jeśli sprawdzenie się nie uda, płytka zatrzymuje się, zanim cokolwiek
+uruchomi, a tuner raz pokazuje ostrzeżenie: wgraj firmware ponownie.
+Szczegóły są w Raw monitor, gdzie wpisanie `RUN` mimo to uruchamia firmware,
+na Twoje ryzyko.
+
+### Backup i przywracanie ustawień
+
+**Backup…** i **Restore…**, obok Connect, trzymają ustawienia płytki w pliku.
+Wymagają firmware'u z buildu 72 lub nowszego, wydanego jako v1.10 (komendy `EB`
+i `EL`).
+
+**Backup…** prosi płytkę o jej zapisany rekord ustawień — wszystkie
+ustawienia, łącznie z kalibracją `CT`, `LC` i span — i zapisuje go jako mały
+plik tekstowy: kilka linii komentarza, a potem rekord tak, jak go wydrukowała
+płytka, z długością i CRC. To jest to, co na płytce *zapisane*; zmiany, której
+nie zapisałeś (`ES`), w nim nie ma. Nauczony dryf i ostatni kod DAC to dane
+bieżące, nie ustawienia, i też ich w nim nie ma.
+
+**Restore…** czyta taki plik, sprawdza go w całości (uszkodzony plik jest
+odrzucany, zanim pójdzie choć jeden bajt), pokazuje, co to jest, i pyta. Każda
+linia jest wysyłana dopiero wtedy, gdy płytka potwierdzi poprzednią, a płytka
+nie zapisuje nic, dopóki na końcu nie zgodzą się długość i CRC. Potem
+przywołuje ustawienia, razem z zapisanym przez `ES` kodem DAC — dla pracującej
+pętli to skok, więc przywracaj, gdy nic nie jest mierzone — a tuner proponuje
+restart (`RB`); bez restartu odczytuje parametry płytki od nowa, gdy
+przywołanie się skończy. Rekord zawiera
+kalibrację płytki, z której pochodzi: po przywróceniu na innej płytce
+uruchom tam `CT` i `LC`.
+
 ---
 
 ## Ograniczenia
@@ -177,14 +286,16 @@ Kolumny to to, czego każda dotychczasowa analiza tych logów faktycznie
 potrzebowała, a nie wszystko, co firmware wypisuje:
 
 ```
-utc, up_s, algo, state, dph_ns, qerr_ns, vphase_v, pwm, f10, f100,
-ph_ns, level, corr, sig_ns, zc, bmp_c, sat, hdop
+utc, up_s, algo, state, dph_ns, cpu_pct, qerr_ns, vphase_v, pwm, f10, f100,
+ph_ns, level, corr, sig_ns, zc, est_ns, bmp_c, sat, hdop,
+bmp_hpa, aht_c, ina_ma, lm75_c
 ```
 
-`ph_ns`, `level`, `corr`, `sig_ns` i `zc` to diagnostyka algorytmu 12 i pozostają
-puste przy każdym innym algorytmie; `f100` jest puste, dopóki okno 100 s się nie
-wypełni. Pusta komórka zawsze znaczy *tego pola nie było w telemetrii tej
-sekundy*, nigdy zero.
+`ph_ns`, `level`, `corr`, `sig_ns`, `zc` i `est_ns` pochodzą z linii Learn
+pętli: algorytm 12 wypełnia wszystkie sześć, algorytm 13 tylko `ph_ns`
+i `sig_ns` (swoją ocenę fazy i jej niepewność), a przy każdym innym algorytmie
+pozostają puste; `f100` jest puste, dopóki okno 100 s się nie wypełni. Pusta
+komórka zawsze znaczy *tego pola nie było w telemetrii tej sekundy*, nigdy zero.
 
 Trzy kolumny wymagają komentarza:
 
@@ -205,9 +316,15 @@ Trzy kolumny wymagają komentarza:
   wygląda jak zwyczajna liczba.
 
 Świadomie pominięte: `Vctl` (to `pwm` przez RC, a `pwm` jest liczbą dokładną),
-wilgotność, ciśnienie i szyny INA (przez wszystkie dotychczasowe przebiegi nigdy
-nie ruszyły się na tyle, żeby cokolwiek wyjaśnić). **Kolumn z pozycją nie ma w
-ogóle**, więc CSV jest zanonimizowany z konstrukcji, niezależnie od checkboxa.
+wilgotność i napięcie z INA (przez wszystkie dotychczasowe przebiegi nigdy nie
+ruszyły się na tyle, żeby cokolwiek wyjaśnić). Cztery ostatnie kolumny są od
+buildu 72, bo uczy się z nich model holdoveru: `bmp_hpa` to ciśnienie z BMP280
+tak, jak je wypisano (z Twoją poprawką `PO`), a `aht_c`, `ina_ma` i `lm75_c` to
+czujniki, które `HM X` może wziąć jako drugie wejście. Niezamontowany czujnik
+wypisuje zera, więc odczyt z samych zer trafia do pliku jako pusta komórka —
+dotyczy to też `bmp_c` — a `lm75_c` jest puste wszędzie tam, gdzie nie odpowiada
+żaden LM75. **Kolumn z pozycją nie ma w ogóle**, więc CSV jest zanonimizowany
+z konstrukcji, niezależnie od checkboxa.
 
 **Redact position** (obok przycisku logowania, domyślnie włączone) dotyczy
 **pełnego logu** — CSV nie ma kolumn z pozycją, więc nie ma tam czego
@@ -257,6 +374,19 @@ logowania plik dostaje wszystko, niezależnie od tego, co okno jeszcze pokazuje.
 szybszego niż około 2 s jest niewidoczne: szybki cykl graniczny albo jitter na
 pojedynczych pulsach się nie pojawi, a to, co widzisz, zostało już uśrednione
 wewnątrz firmware.
+
+**Wykresy potrzebują raportu czytelnego.** Raportu tabelarycznego (`RD`) tuner
+nie rysuje ani nie zapisuje do CSV. Płytka przełączona na niego dalej raportuje
+co sekundę, więc tuner wygląda na połączony i nic nie rysuje; etykieta stanu
+pokazuje wtedy `RD`, na czerwono. Dla wykresów wpisz `RH`. Żeby rysować
+i logować jednocześnie, zostań przy `RH` i użyj **Start logging**: pełny log
+zachowuje każdą linię, którą wypisuje płytka.
+
+**Tryb testowy.** Gdy płytka jest w trybie testowym (`TEST ON`, firmware
+build 72: pętla wyłączona, DAC ręcznie, nic nie jest zapisywane we flashu),
+etykieta stanu pokazuje `TEST`, na czerwono, a płytka odrzuca wszystko, co
+zapisałoby flash — Save, kalibrację, ustawienie zapisujące się samo — aż do
+`TEST OFF` (instrukcja, 4.10).
 
 **Jedno połączenie naraz.** Port szeregowy jest na wyłączność. Zamknij najpierw
 inny terminal na tym samym porcie i pamiętaj, że tuner trzyma go, dopóki jest

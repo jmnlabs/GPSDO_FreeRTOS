@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_settings_store.h  —  persistent user settings via the flash ring
  *
- * Part of GPSDO v1.08.60rt
+ * Part of GPSDO v1.09.72rt
  *
  * Settings are stored as a REC_SETTINGS slot in the flash ring (sector 7),
  * alongside the live data (REC_LIVE). This gives them the same atomicity
@@ -192,6 +192,32 @@ typedef struct {
      * first of the two pad bytes after span_null (offset 398), so the block
      * stays 400 bytes. Checked with offsetof under arm-none-eabi. */
     uint8_t  a12_mode;       /* g_mlacc_mode + 1; 0 = unset                   */
+    /* The holdover model (HM) and the receiver settings (GI GE GC CD GNSS) -
+     * build 72, appended under the rule above: an older record reads back 0
+     * in every one of these, and every one defines 0 as "unset", which takes
+     * the default - for the receiver, "leave it as it is". hm_mode takes the
+     * last pad byte after a12_mode (offset 399); tp_user_ns starts on the
+     * next word after tp_cable_ns, so the block grows from 400 to 420 bytes.
+     * Checked with offsetof under arm-none-eabi. */
+    uint8_t  hm_mode;        /* g_hm_mode + 1; 0 = unset (1, auto)            */
+    uint8_t  hm_xsrc;        /* g_hm_xsrc + 1; 0 = unset (BMP)                */
+    uint8_t  hm_flags;       /* bit 0 written, bit 1 pressure, bit 2 ageing   */
+    uint16_t hm_tau_min;     /* g_hm_tau_min; 0 = unset (120)                 */
+    uint16_t hm_mem_h;       /* g_hm_mem_h; 0 = unset (48)                    */
+    uint8_t  gi_act;         /* 0x80 | g_gi_act; 0 = unset (report only)      */
+    uint8_t  gnss_elev;      /* g_gnss_elev + 1 when set; 0 = receiver's own  */
+    uint8_t  gnss_mincno;    /* g_gnss_mincno; 0 = receiver's own             */
+    uint8_t  gnss_sys;       /* g_gnss_sys; 0 = receiver's own                */
+    uint8_t  tp_set;         /* 1 = the two delays are the operator's         */
+    int16_t  tp_cable_ns;    /* g_tp_cable_ns                                 */
+    int32_t  tp_user_ns;     /* g_tp_user_ns                                  */
+    /* The survey-in's limits (SVT, SVA) - build 72, appended under the rule
+     * above and saved with the receiver group (ES GNSS): an older record reads
+     * back 0, and 0 is "not set", which takes the build's GPSDO_SVIN_MIN_SECS
+     * and GPSDO_SVIN_ACC_LIMIT. Two words after tp_user_ns: the block grows
+     * from 420 to 428 bytes. Checked with offsetof under arm-none-eabi. */
+    uint32_t svin_min_s;     /* g_svin_min_s, seconds; 0 = the build's        */
+    uint32_t svin_acc_mm;    /* g_svin_acc_mm, millimetres; 0 = the build's   */
 } SettingsBlock_t;
 
 /* The size SETTINGS_VER 6 had when it was frozen, and the shortest
@@ -214,10 +240,15 @@ typedef enum {
     SET_FLAGS  = 4,   /* warmup_en, splash_en, saw_en, lrn_en, svin_en,   */
                       /* bl_pct — the display group                        */
     SET_ALGO   = 5,   /* pwm, algo, dac_path, DV/AV scales, VS source     */
+                      /* (what the commands auto-save)                    */
     SET_ALGO12 = 7,   /* algo-12 gain, run level, per-level limits         */
     SET_PO     = 6,    /* press_off, alt_off                              */
     SET_SPAN   = 8,   /* span record + everything a span move re-derives: */
                       /* the PID group, the LTIC loop gains, and pwm       */
+    SET_HM     = 9,   /* the holdover model's settings (build 72)         */
+    SET_GNSS   = 10,  /* GI, GE, GC, CD, GNSS, SVT, SVA (build 72)        */
+    SET_ALGO_ALL = 11, /* SET_ALGO and SET_ALGO12 in one write: what the  */
+                      /* operator's `ES ALGO` saves (build 72)            */
 } settings_partial_t;
 
 /* Boot-time recall. Reads the newest REC_SETTINGS slot from the ring,
@@ -238,5 +269,22 @@ bool settings_save(void);
  * fields are seeded from the current runtime (so the first partial save
  * behaves like a full save). Returns true on success. */
 bool settings_save_partial(settings_partial_t which);
+
+/* Backup and restore (EB / EL, build 72): the stored record as bytes, for a
+ * file on the PC, and back.
+ *
+ * settings_export() copies the newest REC_SETTINGS record into buf (which
+ * must hold SETTINGS_MAX_BYTES) and returns its length, 0 when the ring holds
+ * none in this layout. It is what is STORED, not what is running: a setting
+ * changed and not saved is not in it.
+ *
+ * settings_import() writes n bytes as a new REC_SETTINGS record, promoted to
+ * the current size the way a partial save promotes an older one. It takes a
+ * record of this layout version between SETTINGS_V6_BYTES and the current
+ * size and nothing else; what the fields hold is checked where it always is,
+ * by the range guards of the recall that follows. */
+#define SETTINGS_MAX_BYTES  ((uint16_t)sizeof(SettingsBlock_t))
+uint16_t settings_export(uint8_t *buf, uint16_t max);
+bool     settings_import(const uint8_t *buf, uint16_t n);
 
 #endif /* GPSDO_SETTINGS_STORE_H */

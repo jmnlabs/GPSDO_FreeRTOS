@@ -1,7 +1,7 @@
 /**
  * gpsdo_algorithms.cpp — Control loop algorithm implementations
  *
- * Part of GPSDO v1.08.71rt
+ * Part of GPSDO v1.09.72rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -491,6 +491,7 @@ bool  g_lars_gain_auto  = true;
 static bool s_algo_restart = false;
 
 /* True exactly once per restart, to the first loop that asks. */
+static double algo_take_rebase(void);       /* after a steered holdover, below */
 static bool algo_take_restart(void)
 {
     if (!s_algo_restart) return false;
@@ -918,6 +919,12 @@ uint16_t ltic_three_stage(uint16_t pwm, uint32_t ppscount)
         s_lt_post_arm = LTIC_POST_ARM_S;    /* whatever the divider is doing, wait */
     }
 
+
+    /* Back from a holdover the model steered: the code moved under integ. */
+    {
+        const double rb = algo_take_rebase();
+        if (seeded) integ += rb;
+    }
 
     /* Seed integral from the incoming PWM once, so the first correction is
      * bumpless (no jump from a cold integrator). */
@@ -1646,6 +1653,7 @@ uint16_t ltic_lars_pi(uint16_t pwm, uint32_t ppscount)
     static float    s_i_remain      = 0.0f;   /* Lars' I_term_remain            */
     static float    s_phase_filt    = 0.0f;   /* filtered phase [ns]            */
     static uint32_t s_near_run      = 0u;     /* s with the phase inside the window */
+    static uint32_t s_far_run       = 0u;     /* s with it outside, in a row        */
     static uint32_t s_lock_cnt      = 0;      /* Lars' lockPPScounter           */
     static bool     s_locked        = false;
     static bool     s_init          = false;
@@ -1661,13 +1669,21 @@ uint16_t ltic_lars_pi(uint16_t pwm, uint32_t ppscount)
      * cleared even on a switch into a loop that cannot yet run. */
     if (algo_take_restart()) {
         s_pol_warned = false;
-        s_integ = 0.0f; s_i_remain = 0.0f; s_phase_filt = 0.0f; s_near_run = 0u;
+        s_integ = 0.0f; s_i_remain = 0.0f; s_phase_filt = 0.0f;
+        s_near_run = 0u; s_far_run = 0u;
         s_lock_cnt = 0; s_locked = false;
         s_init = false;                     /* re-seed from the live PWM */
         s_tc_old = 0;
         s_freqok_railed = 0; s_rearm_holdoff = 0;
         s_start_arm = true;
         g_lars_locked = false;
+    }
+    /* Back from a holdover the model steered: the code moved under s_integ
+     * (see algo_holdover_rebase()). Before the guards below, which return
+     * early, so a holding loop does not keep the move for later. */
+    {
+        const double rb = algo_take_rebase();
+        if (s_init) s_integ += (float)rb;
     }
     /* An unset polarity is a guess this loop refuses to make: with the wrong
      * sign every correction pushes the phase away. Hold, like algo 10's ACQ. */
@@ -1766,8 +1782,10 @@ uint16_t ltic_lars_pi(uint16_t pwm, uint32_t ppscount)
      * while the true phase is hundreds of nanoseconds out, smoothing the loop
      * through exactly the acquisition fast mode exists to hurry. Railed counts
      * as out of range for the same reason. The lock stopwatch still gates the
-     * LOCK indication, CS and the display — it just no longer decides how hard
-     * the loop hits the EFC. */
+     * LOCK indication, CS and the display, and before lock it no longer decides
+     * how hard the loop hits the EFC. In lock it still does, on purpose, for
+     * the first two readings outside the window: see IN LOCK, THREE IN A ROW
+     * below (build 72). */
     uint16_t time_const = g_lars.time_const_s;
     if (time_const < 1u) time_const = 1u;
     uint32_t filt = (uint32_t)time_const / (g_lars.filter_div ? g_lars.filter_div : 1u);
@@ -1792,9 +1810,51 @@ uint16_t ltic_lars_pi(uint16_t pwm, uint32_t ppscount)
          * stopwatch has hundreds of such seconds and smooths from the first;
          * a loop whose phase is walking through the window never accumulates
          * them and stays fast, which is what it needs. */
-        if (near) { if (s_near_run < 0xFFFFFFFFu) s_near_run++; }
-        else        s_near_run = 0;
-        if (!s_locked && s_near_run < filt) filt = 1u;
+        /* IN LOCK, THREE IN A ROW (build 72). The test above used to apply only
+         * while unlocked (`!s_locked && s_near_run < filt`), and in lock that
+         * kept the smoothing on until the FILTERED phase had walked out of the
+         * window: until then the PI saw a real excursion through an average
+         * filt seconds long. Zsolt Zsiros found it (PR bed742a, which drops
+         * `!s_locked`). Dropping it breaks something else: the same condition
+         * is what lets a locked loop ride out a single wild reading. Smoothed,
+         * a 300 ns reading moves s_phase_filt by 300/filt ns and nothing
+         * happens; unsmoothed, it reaches the PI at full gain, takes
+         * s_phase_filt out of the window, and LOCK drops for at least
+         * LPF x LTC seconds - and with it everything health_loop_locked()
+         * gates: the live store, span and CS.
+         *
+         * So in lock the loop goes fast only once the phase has been out for
+         * three readings in a row. The outlier gate in ltic_read_fast() holds
+         * back a single jump of more than a quarter of the band but still lets
+         * a pair through as two readings in a row, and below a quarter of the
+         * band (about 400 ns on the 26.08 board) it lets everything through:
+         * three is the smallest count that neither a single wild reading nor a
+         * pair can make. A railed second counts as out, as it does for near.
+         *
+         * tools/loopsim, 29.09 plant, gate on, the board's settings (LTC 60,
+         * LFD 3, LPL 100, LPF 5, LD 5, LG 2.130), 3 seeds. One burst of
+         * outliers every 30 minutes in lock:
+         *
+         *                 worst PWM step [LSB]     LOCK lost (of 23)
+         *                  b71     PR    b72        b71    PR   b72
+         *   1 x 200 ns      22    465     22          0    23     0
+         *   1 x 300 ns      33    692     33          0    23     0
+         *   2 x 500 ns      54   1258     54          0    23     0
+         *   3 x 200 ns      22    463    467          0    23    23
+         *
+         * and a frequency step in lock, peak phase [ns] (the time back inside
+         * +/-10 ns is the same in every case):
+         *
+         *                   b71     PR    b72
+         *   +95 LSB         -62    -62    -62
+         *   +200 LSB       -131   -102   -109
+         *   +400 LSB       -229   -170   -171
+         *   +400, LTC 200  -386   -180   -180
+         *
+         * Before lock nothing changes: !s_locked keeps the rule above. */
+        if (near) { if (s_near_run < 0xFFFFFFFFu) s_near_run++; s_far_run = 0u; }
+        else      { s_near_run = 0; if (s_far_run < 0xFFFFFFFFu) s_far_run++; }
+        if (s_near_run < filt && (!s_locked || s_far_run >= 3u)) filt = 1u;
     }
 
     /* If timeConst changed under us, rescale the integrator so the output does
@@ -2255,7 +2315,7 @@ static mlacc_fit_t s_mla_fit;
  *
  * Runtime rather than const: only the 128 s value was ever derived from a
  * specification and Alan calls the rest arbitrary, so every board will want to
- * adjust them. Editable with MLP, listed by ML, saved with ES ALGO12. */
+ * adjust them. Editable with MLP, listed by ML, saved with ES ALGO. */
 int32_t g_mlacc_lim[MLACC_LEVELS] = {
     /* level  0,    2 s */    1850,
     /* level  1,    4 s */    3200,
@@ -2388,6 +2448,34 @@ bool kf_locked(void)    { return s_kf_locked; }
  * goes through, the CLI and a settings recall at boot included — by a move of
  * the span jumper, which changes the units of every integrator at once, and by
  * CT and C, which put a new code on the pin behind every loop's back. */
+/* ---- AFTER A STEERED HOLDOVER (build 72) ---------------------------------
+ *
+ * Algorithms 10 and 11 keep the control code as an ABSOLUTE target - integ,
+ * s_integ - and the holdover model (gpsdo_holdmodel.cpp) may have moved the
+ * code under them while they were not running. Without this they would put
+ * back, on their first second, the code from before the holdover, and undo
+ * exactly the move that kept the phase. So the model says by how much it
+ * moved the code, each time it moves it (the control task steps the loop
+ * before the model's tick, so a total given when the holdover ends would
+ * come a step late), and whichever of the two runs next adds it all to its
+ * target.
+ * 12 and 13 work from the code they find on the pin and need nothing; the
+ * dispatcher throws the move away for them, and a restart does for 10 and 11,
+ * which then seed from the pin anyway. Same task as the loop: no lock. */
+static double s_holdover_rebase = 0.0;
+
+void algo_holdover_rebase(double delta_lsb)
+{
+    if (isfinite(delta_lsb)) s_holdover_rebase += delta_lsb;
+}
+
+static double algo_take_rebase(void)
+{
+    const double d = s_holdover_rebase;
+    s_holdover_rebase = 0.0;
+    return d;
+}
+
 void algo_request_restart(void)
 {
     s_algo_restart = true;
@@ -6294,6 +6382,9 @@ uint16_t adjustVctlPWM(uint16_t prev_pwm, uint32_t ppscount, uint8_t algo_no)
             algo_request_restart();
         }
     }
+    /* A holdover move is for 10 and 11, which keep an absolute target; every
+     * other loop starts from the code on the pin (algo_holdover_rebase()). */
+    if (algo_no != 10u && algo_no != 11u) (void)algo_take_rebase();
 
     switch (algo_no) {
         case 0:  return primitive_ctl_loop(prev_pwm, ppscount);
@@ -6957,8 +7048,13 @@ static void nn_thermal_track(double dt)
         return;
     }
     s_th_fast_prev = s_th_fast;
-    s_th_fast += (dt / 120.0)  * (tc - s_th_fast);   /* ~2 min  */
-    s_th_slow += (dt / 3600.0) * (tc - s_th_slow);   /* ~1 hour */
+    /* A weight of at most 1 (build 72): the first call of a holdover comes
+     * with dt the whole time since the last holdover's last call - hours, or
+     * a test's length - and dt / 120 of it put s_th_fast that many times past
+     * the reading. */
+    const double af = dt / 120.0, as = dt / 3600.0;
+    s_th_fast += (af < 1.0 ? af : 1.0) * (tc - s_th_fast);   /* ~2 min  */
+    s_th_slow += (as < 1.0 ? as : 1.0) * (tc - s_th_slow);   /* ~1 hour */
 }
 
 static const double W1[NN_H][NN_IN] = {

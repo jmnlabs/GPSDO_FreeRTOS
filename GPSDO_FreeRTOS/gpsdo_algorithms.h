@@ -2,7 +2,7 @@
  * gpsdo_algorithms.h — Control loop algorithm declarations and tunable
  * parameters
  *
- * Part of GPSDO v1.08.69rt
+ * Part of GPSDO v1.09.72rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -73,6 +73,11 @@ extern double g_nn_max_step;       /* LSB — max PWM delta per step, default 17
 void algo_coeffs_from_k(double k_hz_per_lsb);
 void algo_rescale_lsb(double ratio);
 void algo_request_restart(void);
+/* Each move the holdover model makes to the code in a holdover (build 72), in
+ * 16-bit LSB, adding up until the loop next runs, so that algorithms 10 and
+ * 11 - whose targets are absolute codes - continue from where the model left
+ * the pin. */
+void algo_holdover_rebase(double delta_lsb);
 
 /* ---- Algorithm 10: LTIC three-stage PLL (ACQ → DPLL → LOCK) ----------
  * Disciplines the OCXO from the hardware TIC phase voltage (PA1) instead of

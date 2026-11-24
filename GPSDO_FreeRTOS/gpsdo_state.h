@@ -1,7 +1,7 @@
 /**
  * gpsdo_state.h — Shared application state and FreeRTOS handles
  *
- * Part of GPSDO v1.08.71rt
+ * Part of GPSDO v1.09.72rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -233,11 +233,26 @@ extern float  g_aht_temp, g_aht_humi;
 extern float  g_ina_volt, g_ina_curr;
 extern float  g_lm75_temp;            /* LM75 [degC], build 68 - RH report only */
 extern bool   g_lm75_valid;           /* the LM75 answered at boot and lately   */
+/* Did this sensor answer at boot (build 72, gpsdo_tasks.cpp)? For a reader
+ * that has to tell "0 degrees" from "no sensor" - the holdover model. */
+enum { SENS_BMP = 0, SENS_AHT = 1, SENS_INA = 2, SENS_LM75 = 3 };
+bool sensors_present(uint8_t which);
 extern uint16_t g_freq_damp_win_dpll; /* FAD: 10/100/1000 (default 100) */
 extern uint16_t g_freq_damp_win_lock; /* FAL: 10/100/1000 (default 100) */
 extern bool   g_persist_valid;        /* true = settings loaded from flash ring */
 extern bool   g_report_paused;        /* true = serial/BT reports paused */
 extern bool   g_svin_enabled;         /* true = run survey-in on timing rx */
+/* The survey-in's two limits as the operator set them (SVT, SVA - build 72):
+ * 0 = not set, which is the build's GPSDO_SVIN_MIN_SECS / GPSDO_SVIN_ACC_LIMIT.
+ * gnss_svin_min_s() and gnss_svin_acc_mm() (gpsdo_gnss.h) give the values in
+ * force. A survey goes by the limits it was started with; new ones wait for
+ * the next survey - a GR, or a reboot. Stored with ES GNSS. */
+extern uint32_t g_svin_min_s;         /* SVT: minimum survey time [s], 0 = build's */
+extern uint32_t g_svin_acc_mm;        /* SVA: accuracy limit [mm], 0 = build's     */
+#define SVIN_MIN_S_LO    10u          /* SVT range: 10 s ...                      */
+#define SVIN_MIN_S_HI    86400u       /*   ... to a day                           */
+#define SVIN_ACC_MM_LO   10u          /* SVA range: 1 cm ...                      */
+#define SVIN_ACC_MM_HI   100000u      /*   ... to 100 m                           */
 
 /* Calibration progress — shown on displays during C / CT.
  * Simple scalar types: written by vControlTask, read by vDisplayTask;
@@ -249,6 +264,11 @@ extern bool   g_svin_enabled;         /* true = run survey-in on timing rx */
 #define CALIB_LC     3u   /* LC — LTIC detector self-calibration */
 
 extern volatile bool     g_calib_active;     /* true while C/CT/LC running */
+/* TEST [ON|OFF] (build 72): test mode - the loop off, the DAC where the
+ * operator puts it (SP, up, dp), and nothing written to the flash: the CLI
+ * refuses every command that would, and the ring any write. In RAM only, so a
+ * reboot ends it. Set and cleared by the CLI under xCtrlMutex. */
+extern volatile bool     g_test_mode;
 extern volatile uint8_t  g_calib_kind;       /* CALIB_* — which one         */
 extern volatile uint16_t g_calib_remaining;  /* seconds left in this step */
 

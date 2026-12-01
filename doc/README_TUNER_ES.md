@@ -49,7 +49,7 @@ escribió. Al conectar lee la versión de la propia placa y compara:
 medida en que la haya ofrecido:
 
 ```
-connected — firmware v1.10.73rt  2026-11-22 10:59  CRC 6BF4FFFE
+connected — firmware v1.10.77rt  2026-12-01 10:59  CRC 6BF4FFFE
 ```
 
 Los tres datos responden a preguntas distintas. La **versión** dice con qué
@@ -79,7 +79,7 @@ placa nunca ha oído. Usa el par que se distribuyó junto.
 | **PID algo 3-9** | Una página por algoritmo, elegido arriba como en la pestaña LTIC (build 72), con su nombre, unas palabras sobre lo que hace y solo los ajustes que admite: Kp / Ki / Kd / I_LIMIT para 3-7, I_LIMIT y los `BC` / `BS` de la mezcla para 8, I_LIMIT y `NS` para 9. Lo que la placa dio al conectar rellena los campos al elegir un algoritmo |
 | **LTIC (algo 10-13)** | Una página por algoritmo, elegido arriba (build 72). 10: PID por etapa del lazo de fase de tres etapas, más la calibración del detector y la ventana de promediado de amortiguación (`FAD` / `FAL`, por etapa); 11: los parámetros del PI continuo (`LG`, `LD`, `LTC`, …); 12: los dos escalares (`MG`, `MR`) y los once límites de fase por nivel; 13: `KR`, `KQ`, `KT`, `KC` y `KF` del filtro de Kalman, y lo que dice `KL`. Elegir una página no envía nada y sigue a la placa cuando esta cambia de algoritmo; **Make active** envía `LA`, tras preguntar |
 | **Calibration** | Las constantes del detector (`LNV`, `LZO`, `LRN`, `LCV`, `LAT`, `LIV`, `LPOL`): Read (`LL`), Save (`ES LTIC`). Debajo, solo de lectura (build 72), el puente de span del EFC tal como lo da `SPAN`: la posición en que está y, para FULL y REDUCED, lo que `CT` midió allí — K en mHz/LSB y en LSB/Hz, y el punto nulo — con su cociente y el par de códigos; se lee al conectar, y de nuevo tras un mensaje `SPAN:` o el final de un `CT` |
-| **GNSS** | El receptor y su survey-in (build 72): sistemas, máscaras, retardos, los fallos que inician un holdover, `SV` / `SVT` / `SVA`; **Send and restart**; lo que dice el módulo |
+| **GNSS** | El receptor y su survey-in (build 72): sistemas, señales (build 75), máscaras, retardos, los fallos que inician un holdover, `SV` / `SVT` / `SVA`; **Send and restart**; lo que dice el módulo |
 | **Raw monitor** | Todo lo que envía la placa, sin analizar |
 | **Help** | La referencia completa de comandos del firmware |
 
@@ -122,6 +122,18 @@ holdover (`GI`) — y los del survey-in (`SV`, `SVT`, `SVA`). Una casilla
 La pestaña necesita el firmware del build 72 o posterior (publicado como v1.10);
 uno anterior responde `Unknown command`, y la pestaña lo indica.
 
+Con los sistemas dejados al módulo (*module's own*), sus casillas muestran los
+que usa, tal como los informa `GI` (build 75; hasta entonces solo GPS).
+**Signals** (build 75) tiene una fila para cada sistema: su señal L1, siempre
+activa, y una casilla para cada una de sus otras señales — L2C, L5, E5a, E5b,
+B2, B2a, L1S de QZSS — abierta solo si el módulo tiene esa señal. SBAS
+(build 76) no tiene L1 conservada: su L1CA es una casilla como L1S de QZSS, que
+solo se envía si se marca — un módulo de tiempo viene con SBAS desactivado. Un
+módulo que no informa ninguna (un u-blox 6, 7 u 8, o una placa anterior al
+build 75) las deja todas cerradas. *module's own* envía ahí `GSIG OFF`; si no,
+las casillas van como `GSIG`, p. ej. `GSIG GPS_L2C,GAL_E5B` (manual, 4.8). Un
+cambio de señales reinicia el seguimiento del módulo.
+
 Se rellena sola con el informe que imprime `GI`: al conectar, con **Read** y
 tras un reinicio. **Send and restart** muestra lo que va a enviar — solo los
 ajustes que difieren de los que tiene la placa, porque cada uno se guarda en la
@@ -131,9 +143,12 @@ cielo y vuelve en segundos, **Warm start** olvida las efemérides,
 **Cold start** lo olvida todo (el consejo de u-blox tras desactivar un
 sistema). El lazo está en holdover hasta que el módulo vuelve; se configura de
 nuevo como al arrancar y empieza un survey-in nuevo con los límites de la
-pestaña, en modo de navegación hasta que termina. **Restart only** reinicia el
-módulo sin enviar nada. La línea de estado dice cuándo ha vuelto el módulo, y
-lo que la placa ha dicho entretanto está bajo el informe.
+pestaña, en modo de navegación hasta que termina, salvo que el módulo haya
+conservado el Time Mode a través del reinicio y los límites no hayan cambiado
+(build 74). **Restart only** reinicia el módulo sin enviar nada. La línea de
+estado dice cuándo ha vuelto el módulo, y lo que la placa ha dicho entretanto
+está bajo el informe. Un `GR` escrito en la caja de comandos se sigue igual
+(build 75; antes, solo los reinicios de la pestaña).
 
 Cuando la placa ve que el módulo ha perdido sus ajustes por sí solo y lo vuelve
 a configurar (build 72, manual 4.8), la pestaña lo sigue como sigue un reinicio:

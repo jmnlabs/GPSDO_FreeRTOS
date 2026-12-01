@@ -1,4 +1,4 @@
-# GPSDO v1.10.73rt
+# GPSDO v1.10.77rt
 
 <!-- Kept twice: README.md at the repository root and a copy in GPSDO_FreeRTOS/,
      the sketch folder, which the release zip also carries. The copy differs
@@ -35,18 +35,20 @@ fork of **Zsolt Zsiros** (ZsZs73), who found each of them on his own board.
 ---
 
 
-## Status: feature freeze from v1.10
+## Status: mature from v1.10
 
 The firmware is considered mature. On the author's boards, once settled,
 algorithm 13 keeps the filtered phase within 1.3–1.7 ns rms of the GPS pulse,
 and what is left — the receiver's own wander, the phase detector's noise, the
 oscillator — is set by the hardware, not by the control law. From v1.10 on, a
 release fixes bugs (each with a test that reproduces it), tunes defaults against
-measurements and keeps the documentation true. A new algorithm or feature comes
-only when a measurement shows a limit that the firmware itself sets. The main
-open work is long runs that judge the holdover model (`HM`) on more boards: it
-needs data, not code. The [Roadmap](doc/README_EN.md#roadmap) keeps what was
-tried and abandoned, and what is not planned.
+measurements and keeps the documentation true. Justified features are still
+added where possible — the F9's signals (`GSIG`) and the real satellite count in
+builds 75-76 came from a user's tests — but a new control algorithm comes only
+when a measurement shows a limit that the firmware itself sets. The main open
+work is long runs that judge the holdover model (`HM`) on more boards: it needs
+data, not code. The [Roadmap](doc/README_EN.md#roadmap) keeps what was tried and
+abandoned, and what is not planned.
 
 ---
 
@@ -66,6 +68,59 @@ New here? Start with the [step-by-step user manual](doc/MANUAL_EN.md) — it
 walks through the build, the flash, the first calibration and every command
 assuming no prior knowledge. The reference manual in your language covers the
 same ground in more depth.
+
+---
+
+## What's new in v1.10.77rt (builds 74-77, released 2026-12-01)
+
+### Build 77
+
+`GPSDO v1.10.77rt` shows a survey's accuracy on the TFT in millimetres once it
+is below a metre, where whole metres read `+/-0m`.
+
+### Build 76
+
+`GPSDO v1.10.76rt` shows how many satellites a u-blox really uses — GGA stops at
+12, the UBX-NAV-PVT now sent beside it does not — and `GSIG` leaves SBAS L1C/A
+and QZSS L1S as the receiver has them unless they are named. A refused `GSIG`
+shows what reached the board.
+
+### Build 75
+
+`GPSDO v1.10.75rt` follows the survey-in to its end. The firmware read the
+fields of a ZED-F9T's NAV-SVIN survey status 4 bytes off, so any answer that
+came in time looked like a finished survey: minutes after a `GR` the firmware
+stopped following the survey while the receiver went on surveying in navigation
+mode, and at boot it could take a navigating receiver for one in Time Mode. It
+also gave the survey's status, which comes with the receiver's next navigation
+solution, only half a second: after a `GR` a LEA-M8T could go unanswered until
+the firmware gave up on its survey, and a TIM-TP that came while it waited was
+lost, with its sawtooth correction. A survey's seconds no longer wrap at 65535,
+and the first answers after a new survey can no longer end it with the last
+one's flags. The TFT's boot screen names the receiver, and the tuner's GNSS tab
+follows a `GR` typed in the command box too. At the author's request it also
+adds the signals of a ZED-F9 — `GSIG`, each one on its own, also on the tuner's
+GNSS tab — keeps the GPS tunnel open until `T 0`, plays the tuner's boot
+animation in half the time and gives each sensor a row on the TFT's boot screen.
+It carries build 74, which ran on test boards only:
+
+Build 74 fixes v1.10's survey-in after a receiver restart. After a `GR`, and
+after the set-up of a receiver that had restarted by itself, a LEA-6T or LEA-M8T
+that came back navigating was taken for one in Time Mode — the check also went
+by flags the GPS task had not refreshed since before the reset — and got no
+survey-in. The check now goes by what the receiver says after the reset: its
+NAV-STATUS fix, which it had never read in time (the answer comes up to a second
+after the poll, and the check waited half a second), and Time Mode in the NMEA
+only from sentences since. A receiver that keeps Time Mode through the reset, as
+a ZED-F9T does, keeps it, and a `GR` after `SVT` or `SVA` have changed starts a
+survey to them all the same ([changelog](doc/CHANGELOG_EN.md),
+[manual 4.8](doc/MANUAL_EN.md)).
+
+The TFT's status bar now names what started an automatic holdover —
+`HOLDOVER (GNSS restart)`, `(integrity)`, `(1PPS lost)`, `(fix lost)`, and
+`(fix back)` for the 10 s that end it, where build 73 said `(fix lost)` for
+all — and the receiver's lines start with its name (`LEA-M8T:`, `ZED-F9T:`,
+`u-blox 6:`) instead of `LEA-T:` on every receiver.
 
 ---
 

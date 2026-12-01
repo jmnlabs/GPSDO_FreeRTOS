@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_holdmodel.cpp — holdover steered by a learned model (build 72)
  *
- * Part of GPSDO v1.10.73rt
+ * Part of GPSDO v1.10.77rt
  *
  * See gpsdo_holdmodel.h for what it does and gpsdo_holdmodel_core.h for the
  * model. This file is the plumbing: blocks of 60 s from the control task, the

@@ -1452,6 +1452,10 @@ def span_reread_wanted(line):
 #       the receiver now: cable 50 ns, user 0 ns
 #     systems (GNSS): GPS+GAL+QZSS
 #       the receiver now: GPS+GAL+QZSS
+#     signals (GSIG): receiver's own
+#       the receiver now: GPS L1CA+L2C, GAL E1+E5B, GLO L1+L2, BDS B1+B2,
+#                         QZSS L1CA+L2C, SBAS L1CA
+#       also on the receiver, off: QZSS L1S
 #   GNSS survey-in (SV): on
 #     limits: SVT 300 s (build default), SVA 5.000 m (build default)
 #     now: surveying, 123 s, 7.210 m
@@ -1464,15 +1468,76 @@ def span_reread_wanted(line):
 # commands, so that Send sends only what differs. Neither knows Qt, and
 # tools/hosttests/tuner_gnss_test.py runs both. The report carries no position
 # and none is looked for.
+#
+# The signals (GSIG, build 75) are an F9's only, and their lists are longer
+# than a line: the board breaks one after a comma and starts the next under
+# it (gpsdo_gnss.cpp, put_list()), and gnss_join() puts them back together.
+# The two lines under "signals (GSIG)" are what the module runs and what it
+# has but runs not; a module that prints neither has no such settings.
 GNSS_SYS_ORDER = ("GPS", "GAL", "GLO", "BDS", "QZSS", "SBAS")
-GNSS_CMD_ORDER = ("GNSS", "GE", "GC", "CD", "GI", "SV", "SVT", "SVA")
+GNSS_CMD_ORDER = ("GNSS", "GSIG", "GE", "GC", "CD", "GI", "SV", "SVT", "SVA")
+# Each system, its L1 signal - which GSIG always keeps - and its others, in
+# the order the board prints them. SBAS keeps none: its L1CA, like QZSS L1S,
+# goes only when named (build 76).
+GNSS_SIGNALS = (("GPS", "L1CA", ("L2C", "L5")), ("GAL", "E1", ("E5A", "E5B")),
+                ("GLO", "L1", ("L2",)), ("BDS", "B1", ("B2", "B2A")),
+                ("QZSS", "L1CA", ("L1S", "L2C", "L5")), ("SBAS", "", ("L1CA",)))
+GNSS_SIG_EXTRAS = tuple(f"{s}_{x}" for s, _p, xs in GNSS_SIGNALS for x in xs)
+# The receiver's own lines - its survey-in, its Time Mode - start with its
+# name from build 74, as MON-VER gives it less a variant number ("LEA-M8T: ",
+# "ZED-F9T: ") or its generation ("u-blox 6: "), and "GPS: " while it has not
+# said what it is; up to build 73 they all started "LEA-T: ". The GNSS tab
+# follows them while the receiver restarts. A model is three letters and a
+# part with a letter in it, so that a "PWM-10: " is not taken for one.
+RX_LINE_RE = re.compile(r"(?:LEA-T|[A-Z]{3}-(?=[0-9A-Z]*[A-Z])[0-9A-Z]{2,8}"
+                        r"|u-blox (?:[5-7]|M8|F9|M10)): ")
+# The board's first word on a restart, however it was asked for: from the
+# tab's buttons or typed in the command box. Up to build 74 the tab followed
+# only its own, and a typed GR left out what the receiver said in it (Dan,
+# 26.11). The start is the group.
+GR_START_RE = re.compile(r"GR: restarting the receiver, (\w+) start\b")
+
+
+def gnss_join(lines):
+    """The report's lines with a list the board broke over two or more put
+    back together: a line that ends in a comma, and the next one, which starts
+    with spaces (build 75)."""
+    out = []
+    for raw in lines:
+        if out and out[-1].rstrip().endswith(",") and raw.startswith("      ") and raw.strip():
+            out[-1] = out[-1].rstrip() + " " + raw.strip()
+        else:
+            out.append(raw)
+    return out
+
+
+def gnss_sig_names(text):
+    """The signals in one of the report's lists - "GPS L1CA+L2C, GAL E1" - by
+    the names GSIG takes: {"GPS_L1CA", "GPS_L2C", "GAL_E1"}. "none" is none."""
+    out = set()
+    for part in text.split(","):
+        w = part.split()
+        if len(w) == 2:
+            out.update(f"{w[0]}_{x}" for x in w[1].split("+") if x)
+    return out
 
 
 def gnss_report_parse(lines):
     """(settings, facts) from the lines of a receiver report."""
     st, fx = {}, {}
-    for raw in lines:
+    sect = None                                  # the signals' own lines follow theirs
+    for raw in gnss_join(lines):
         s = raw.strip()
+        if sect == "sig":
+            m = re.match(r"the receiver now: (.+)$", s)
+            if m:
+                fx["signals_now"] = m.group(1)
+                continue
+            m = re.match(r"also on the receiver, off: (.+)$", s)
+            if m:
+                fx["signals_off"] = m.group(1)
+                continue
+            sect = None
         m = re.match(r"GNSS integrity: receiver (.+)$", s)
         if m:
             fx["generation"] = m.group(1)
@@ -1550,6 +1615,13 @@ def gnss_report_parse(lines):
         if m:
             fx["systems_now"] = m.group(1)
             continue
+        m = re.match(r"signals \(GSIG\): (.+)$", s)
+        if m:
+            sect = "sig"
+            v = m.group(1)
+            ex = [x for x in GNSS_SIG_EXTRAS if x in gnss_sig_names(v)]
+            st["GSIG"] = "GSIG OFF" if v == "receiver's own" else "GSIG " + (",".join(ex) or "L1")
+            continue
         m = re.match(r"GNSS survey-in \(SV\): (on|off)", s)
         if m:
             st["SV"] = "SV 1" if m.group(1) == "on" else "SV 0"
@@ -1585,10 +1657,43 @@ def gnss_report_parse(lines):
     return st, fx
 
 
+def gnss_sys_shown(st, fx):
+    """The systems the tab's boxes show: the board's own setting, or - with the
+    systems left to the module (GNSS OFF) - what the module uses now. Up to
+    build 74 the boxes showed GPS alone then: a module on GPS+QZSS looked as
+    if it had GPS only (Marek, 26.11)."""
+    v = st.get("GNSS", "")
+    if v and v != "GNSS OFF":
+        return [x for x in v.split(" ", 1)[1].split(",") if x]
+    now = fx.get("systems_now", "")
+    return [] if now in ("", "none") else [x for x in now.split("+") if x]
+
+
+def gnss_sig_shown(st, fx):
+    """The signals the tab's boxes show beside each system's L1, by GSIG's
+    names: the board's own setting, or - with the signals left to the module
+    (GSIG OFF) - what the module runs now (build 75)."""
+    v = st.get("GSIG", "")
+    if v and v != "GSIG OFF":
+        arg = v.split(" ", 1)[1]
+        return [] if arg == "L1" else [x for x in arg.split(",") if x in GNSS_SIG_EXTRAS]
+    now = gnss_sig_names(fx.get("signals_now", ""))
+    return [x for x in GNSS_SIG_EXTRAS if x in now]
+
+
+def gnss_sig_have(fx):
+    """The signals the module has, on or off - the boxes it can take; none
+    from a module that reports no signals: it has no such settings."""
+    if not fx.get("signals_now"):
+        return set()
+    return gnss_sig_names(fx["signals_now"]) | gnss_sig_names(fx.get("signals_off", ""))
+
+
 def gnss_commands(c):
     """The commands for what the tab's controls hold, by name (GNSS_CMD_ORDER).
     c: sys_own, sys (names), elev_own, elev, cno_own, cno, cd_own, cable, user,
-    gi (names), timing, sv, svt_def, svt, sva_def, sva (metres)."""
+    gi (names), timing, sv, svt_def, svt, sva_def, sva (metres); and sig_fw -
+    the board knows GSIG - with sig_own and sig (GSIG's names, build 75)."""
     out = {
         "GNSS": "GNSS OFF" if c["sys_own"] else
                 "GNSS " + ",".join(x for x in GNSS_SYS_ORDER if x == "GPS" or x in c["sys"]),
@@ -1597,6 +1702,9 @@ def gnss_commands(c):
         "CD": "CD OFF" if c["cd_own"] else f"CD {int(c['cable'])} {int(c['user'])}",
         "GI": "GI " + (" ".join(x for x in ("ANT", "JAM", "SPOOF") if x in c["gi"]) or "0"),
     }
+    if c.get("sig_fw"):
+        ex = [x for x in GNSS_SIG_EXTRAS if x in c.get("sig", ())]
+        out["GSIG"] = "GSIG OFF" if c.get("sig_own", True) else "GSIG " + (",".join(ex) or "L1")
     if c.get("timing", True):
         out["SV"] = "SV 1" if c["sv"] else "SV 0"
         out["SVT"] = "SVT DEF" if c["svt_def"] else f"SVT {int(c['svt'])}"
@@ -2836,7 +2944,11 @@ class GpsdoTuner(QMainWindow):
                 ("",            "  diagnostic, not a setting. SW shows the same"),
                 ("",            "  numbers once without turning the line on."),
                 ("F",           "Flush the frequency ring buffers"),
-                ("T [baud]",    "GPS tunnel on USB for u-center (300 s); not while"),
+                ("T [0|1|baud]", "GPS tunnel on USB for u-center: T, T 1 or T <baud>"),
+                ("",            "  open it (baud: the GPS UART's rate, kept after"),
+                ("",            "  it), T 0 closes it - over Bluetooth, or typed"),
+                ("",            "  into the tunnel after a second's pause. Open"),
+                ("",            "  until then (up to build 74: 300 s). Not while"),
                 ("",            "  the receiver restarts (GR)"),
                 ("CS",          "Correction statistics: RMS of the loop's own"),
                 ("",            "  corrections over the last 100 / 1k / 10k / 100k"),
@@ -3154,17 +3266,27 @@ class GpsdoTuner(QMainWindow):
                 ("",            "  runs at most three of GPS/GAL/GLO/BDS; a LEA-6T has"),
                 ("",            "  no CFG-GNSS and refuses. The receiver may restart"),
                 ("",            "  its tracking. OFF = what it had."),
+                ("GSIG <list>|OFF", "Signals of a u-blox F9 module (CFG-SIGNAL): L1 -"),
+                ("",            "  each system's L1 signal alone - L1L2 or L1L5 - a"),
+                ("",            "  second band beside it - or by name: GPS L2C, GAL"),
+                ("",            "  E5B (or GPS_L2C,GAL_E5B). Each system's L1 signal"),
+                ("",            "  is always kept. Only the signals the module has"),
+                ("",            "  are written, and the GNSS tab offers only those."),
+                ("",            "  A change restarts its tracking. OFF = what it"),
+                ("",            "  had; a u-blox 6, 7 or 8 has none."),
                 ("",            "  All auto-saved (ES GNSS). Nothing is written to the"),
                 ("",            "  receiver unless set; what is set goes to its RAM and"),
                 ("",            "  again at every boot (CFG-NAV5/NAVX5/TP5/GNSS, or"),
-                ("",            "  CFG-VALSET on a ZED-F9T). A receiver that took no"),
+                ("",            "  CFG-VALSET on an F9). A receiver that took no"),
                 ("",            "  UBX command at boot - a clone - is sent nothing."),
                 ("GR [start]",  "Restart the GNSS module: HOT (the default), WARM or"),
                 ("",            "  COLD. A controlled software reset (UBX-CFG-RST);"),
                 ("",            "  then it is set up again as at boot, GE GC CD GNSS"),
-                ("",            "  are sent again and a new survey-in starts, with"),
-                ("",            "  SVT / SVA. The loop holds over until it is back."),
-                ("",            "  Send and restart on the GNSS tab ends with it."),
+                ("",            "  GSIG are sent again and a new survey-in starts, with"),
+                ("",            "  SVT / SVA - unless it kept Time Mode and they have"),
+                ("",            "  not changed. The loop holds over until it is back."),
+                ("",            "  Send and restart on the GNSS tab ends with it;"),
+                ("",            "  the tab follows a GR typed here as well."),
                 ("",            "  Refused during a calibration and while the GPS"),
                 ("",            "  tunnel (T) is open; T is refused while it runs."),
             ]),
@@ -3650,8 +3772,9 @@ class GpsdoTuner(QMainWindow):
             "The GNSS module's settings. <b>Send and restart</b> sends what has "
             "changed - each setting is saved on the board as it is set - and then "
             "restarts the module (GR): the loop holds over until it is back, it is "
-            "set up again as at boot and a new survey-in starts. The position is "
-            "never shown here.")
+            "set up again as at boot and a new survey-in starts - on a module that "
+            "kept Time Mode, only when the survey limits have changed. The position "
+            "is never shown here.")
         intro.setWordWrap(True)
         intro.setTextFormat(Qt.RichText)
         self._tone(intro)
@@ -3721,6 +3844,43 @@ class GpsdoTuner(QMainWindow):
         g.addLayout(gh, r, 1, 1, 3)
         r += 1
         v.addWidget(rx)
+
+        # The signals (GSIG, build 75): an F9's only. Each system's L1 signal
+        # is always on; the boxes beside it are the module's other signals,
+        # each one open only when the module has it. SBAS has no L1 kept: its
+        # L1CA is such a box, sent only when ticked (build 76).
+        sgb = QGroupBox("Signals (u-blox F9 modules)")
+        gg = QGridLayout(sgb)
+        self.gn_sig = {}
+        for k, (name, first, others) in enumerate(GNSS_SIGNALS):
+            gg.addWidget(QLabel(name), k, 0)
+            if first:                 # SBAS keeps none (build 76)
+                l1 = QCheckBox(first)
+                l1.setChecked(True)
+                l1.setEnabled(False)
+                l1.setToolTip("Each system's L1 signal is always kept")
+                gg.addWidget(l1, k, 1)
+            for j, x in enumerate(others, start=2):
+                cb = QCheckBox(x)
+                self.gn_sig[f"{name}_{x}"] = cb
+                gg.addWidget(cb, k, j)
+        self.gn_sig_own = QCheckBox("module's own")
+        self.gn_sig_own.setChecked(True)
+        self.gn_sig_own.setToolTip("GSIG OFF: leave the signals as the module keeps them")
+        self.gn_sig_own.toggled.connect(lambda _on: self._gnss_sig_enable())
+        gg.addWidget(self.gn_sig_own, len(GNSS_SIGNALS), 1, 1, 4)
+        sgn = QLabel("Each system's L1 signal stays on; the boxes beside it add its other "
+                     "bands. Only the signals the module has can be ticked; a module that "
+                     "reports none (a u-blox 6, 7 or 8) has no such settings. A change "
+                     "restarts the module's tracking.")
+        sgn.setWordWrap(True)
+        self._tone(sgn)
+        gg.addWidget(sgn, len(GNSS_SIGNALS) + 1, 0, 1, 6)
+        gg.setColumnStretch(5, 1)
+        self.gn_sig_box = sgb
+        self._gn_sig_have = set()
+        v.addWidget(sgb)
+        self._gnss_sig_enable()
 
         sv = QGroupBox("Survey-in (timing modules)")
         gs = QGridLayout(sv)
@@ -3815,6 +3975,7 @@ class GpsdoTuner(QMainWindow):
         self._gn_fill = False       # fill the controls from the next report
         self._gn_restarting = False
         self._gn_log_lines = []
+        self._gn_log_open = False   # the last line logged ends in a comma: more to come
         self._gn_sky = ""
         self._gn_refresh_due = False
         self._gn_watch = QTimer(self)
@@ -3835,15 +3996,37 @@ class GpsdoTuner(QMainWindow):
             "sv": self.gn_sv.isChecked(),
             "svt_def": self.gn_svt_def.isChecked(), "svt": self.gn_svt.value(),
             "sva_def": self.gn_sva_def.isChecked(), "sva": self.gn_sva.value(),
+            "sig_fw": "GSIG" in self._gn_board,
+            "sig_own": self.gn_sig_own.isChecked(),
+            "sig": [n for n, cb in self.gn_sig.items() if cb.isChecked()],
         }
 
-    def _gnss_fill(self, st):
-        """The controls from what the board holds."""
+    def _gnss_sig_enable(self):
+        """The signal boxes open only for the signals the module has, and not
+        while the signals are left to it (build 75)."""
+        have = self._gn_sig_have
+        self.gn_sig_own.setEnabled(bool(have))
+        own = self.gn_sig_own.isChecked()
+        for n, cb in self.gn_sig.items():
+            cb.setEnabled(bool(have) and not own and n in have)
+            cb.setToolTip("" if n in have or not have else "This module has no such signal")
+        self.gn_sig_box.setToolTip("" if have else
+                                   "The module reports no signals: only a u-blox F9 has these settings "
+                                   "(and a board from build 75 on)")
+
+    def _gnss_fill(self, st, fx=None):
+        """The controls from what the board holds - and the systems and the
+        signals, when they are the module's own, from what the module uses now
+        (build 75)."""
         if "GNSS" in st:
-            own = st["GNSS"] == "GNSS OFF"
-            self.gn_sys_own.setChecked(own)
-            names = [] if own else st["GNSS"].split(" ", 1)[1].split(",")
+            self.gn_sys_own.setChecked(st["GNSS"] == "GNSS OFF")
+            names = gnss_sys_shown(st, fx or {})
             for n, cb in self.gn_sys.items():
+                cb.setChecked(n in names)
+        if "GSIG" in st:
+            self.gn_sig_own.setChecked(st["GSIG"] == "GSIG OFF")
+            names = gnss_sig_shown(st, fx or {})
+            for n, cb in self.gn_sig.items():
                 cb.setChecked(n in names)
         for key, own_box, box in (("GE", self.gn_elev_own, self.gn_elev),
                                   ("GC", self.gn_cno_own, self.gn_cno)):
@@ -3920,7 +4103,8 @@ class GpsdoTuner(QMainWindow):
             return
         start = self._gnss_start_word()
         q = (f"Restart the GNSS module ({start.lower()} start)?\n\nThe loop holds over "
-             "until it is back, and a new survey-in starts.")
+             "until it is back, and a new survey-in starts - unless the module kept "
+             "Time Mode and the survey limits have not changed.")
         if QMessageBox.question(self, "Restart the GNSS module", q,
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
                                 ) != QMessageBox.StandardButton.Yes:
@@ -3943,6 +4127,7 @@ class GpsdoTuner(QMainWindow):
     def _gnss_log(self, line):
         self._gn_log_lines.append(redact_position(line))
         self._gn_log_lines = self._gn_log_lines[-60:]
+        self._gn_log_open = line.endswith(",")
         self._gnss_refresh_soon()
 
     def _gnss_refresh_soon(self):
@@ -3956,7 +4141,21 @@ class GpsdoTuner(QMainWindow):
         self._gn_board.update(st)
         if self._gn_fill and st:
             self._gn_fill = False
-            self._gnss_fill(st)
+            self._gnss_fill(st, fx)
+        else:
+            # The boxes are the module's while it keeps its own systems, and
+            # follow what it says, however the report's lines came in - and
+            # its signals the same way (build 75).
+            if self.gn_sys_own.isChecked() and fx.get("systems_now"):
+                names = gnss_sys_shown({"GNSS": "GNSS OFF"}, fx)
+                for n, cb in self.gn_sys.items():
+                    cb.setChecked(n in names)
+            if self.gn_sig_own.isChecked() and fx.get("signals_now"):
+                names = gnss_sig_shown({"GSIG": "GSIG OFF"}, fx)
+                for n, cb in self.gn_sig.items():
+                    cb.setChecked(n in names)
+        self._gn_sig_have = gnss_sig_have(fx)
+        self._gnss_sig_enable()
         if "no_timing" in fx:
             self.gn_sv_box.setEnabled(False)
             self.gn_sv_box.setToolTip("This firmware is built without GPSDO_GPS_TIMING")
@@ -3979,8 +4178,8 @@ class GpsdoTuner(QMainWindow):
                 alarm=jam.startswith(("WARNING", "CRITICAL")))
             put("spoofing", fx.get("spoofing", ""), alarm="INDICATED" in fx.get("spoofing", ""))
             put("faults", fx.get("faults", ""), alarm=fx.get("faults", "none") != "none")
-            put("running", "\n".join(x for x in (fx.get("systems_now", ""), fx.get("masks_now", ""),
-                                                 fx.get("delays_now", "")) if x))
+            put("running", "\n".join(x for x in (fx.get("systems_now", ""), fx.get("signals_now", ""),
+                                                 fx.get("masks_now", ""), fx.get("delays_now", "")) if x))
             sv = fx.get("survey", "")
             if fx.get("limits"):
                 sv += f"\nlimits {fx['limits']}"
@@ -4001,6 +4200,14 @@ class GpsdoTuner(QMainWindow):
         st = s.strip()
         if not st:
             return
+        # the rest of a "GNSS: signals ..." line the board broke after a comma
+        # (build 75), under its first part
+        if self._gn_log_open and s.startswith("      ") and self._gn_log_lines:
+            self._gn_log_lines[-1] += " " + redact_position(st)
+            self._gn_log_open = st.endswith(",")
+            self._gnss_refresh_soon()
+            return
+        self._gn_log_open = False
         now = time.monotonic()
         # the receiver report: its first line starts a new one; the survey-in
         # and restart parts follow it, or come alone from SV / SVT / SVA
@@ -4028,8 +4235,17 @@ class GpsdoTuner(QMainWindow):
         # what the board says while the module restarts, and the settings'
         # outcomes ("GNSS: ...") and integrity changes at any time
         if st.startswith(("GNSS restart:", "GR:", "GNSS:", "GNSS integrity:")) or (
-                self._gn_restarting and st.startswith(
-                    ("GPS", "UBX:", "LEA-T:", "No GPS response"))):
+                self._gn_restarting and (st.startswith(("GPS", "UBX:", "No GPS response"))
+                                         or RX_LINE_RE.match(st))):
+            g = GR_START_RE.match(st)
+            if g and not self._gn_restarting:
+                # a GR typed in the command box (build 75): followed as one
+                # from the tab, its log starting here
+                self._gn_log_lines = []
+                self._gn_restarting = True
+                self._gn_watch.start(120000)
+                self._gnss_status(f"Restarting the module ({g.group(1).lower()} start) - "
+                                  "the loop holds over...")
             self._gnss_log(st)
             if st.startswith("GNSS: setting the receiver up again"):
                 # the board found that the module had lost its settings and

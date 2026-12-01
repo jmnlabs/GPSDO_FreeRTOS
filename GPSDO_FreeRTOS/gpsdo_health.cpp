@@ -2,7 +2,7 @@
  * gpsdo_health.cpp — correction statistics. See the header for what these
  * numbers mean and, more importantly, what they cannot mean.
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  *
  * Exponentially weighted rather than buffered: four time constants cost four
  * multiply-adds per second and no memory, where a ring buffer covering an hour

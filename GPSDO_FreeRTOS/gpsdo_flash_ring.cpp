@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_flash_ring.cpp  —  STM32F411 HAL layer for the live-data + settings ring
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  *
  * This is the ONLY part of the ring buffer that touches real flash. It
  * implements the three primitives the hardware-independent core needs

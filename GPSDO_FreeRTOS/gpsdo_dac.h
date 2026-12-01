@@ -1,7 +1,7 @@
 /*
  * gpsdo_dac.h — single point where the control voltage leaves the firmware.
  *
- * Part of GPSDO v1.10.73rt
+ * Part of GPSDO v1.10.77rt
  *
  * Every write to the control voltage goes through this layer rather than
  * calling analogWrite(PIN_VCTL_PWM, ...) directly. Scattering that call

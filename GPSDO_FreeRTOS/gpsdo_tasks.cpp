@@ -1,7 +1,7 @@
 /**
  * gpsdo_tasks.cpp — Sensor, Display and Uptime tasks
  *
- * Part of GPSDO v1.10.73rt
+ * Part of GPSDO v1.10.77rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -29,6 +29,7 @@
 #include "gpsdo_algorithms.h"   /* g_ltic (calibrated span) for the ADC outlier gate */
 #include "gpsdo_dac.h"          /* g_adc_vdiv: every Vctl ADC reading is scaled by it */
 #include "gpsdo_build.h"        /* g_fw_version: the name the displays show        */
+#include "gpsdo_gnss.h"         /* gnss_rx_name(): the receiver in the boot list    */
 #include <Arduino.h>
 #include <string.h>
 #include <math.h>
@@ -2052,6 +2053,10 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
  *                  green  "DISCIPLINED  FIX OK"
  *                  orange "HOLDOVER (manual)"
  *                  red    "HOLDOVER (fix lost)" / "WAITING FOR GPS FIX"
+ *                An automatic holdover says what it is for (build 74, up to
+ *                73 "fix lost" for all): "(fix lost)", "(1PPS lost)",
+ *                "(GNSS restart)" while the receiver restarts, "(integrity)"
+ *                for a GI fault, "(fix back)" for the 10 s it takes to end.
  *                A background survey-in appends itself to whichever line is
  *                showing — "DISCIPLINED  FIX OK SURVEY" ("SV" at 320) — and
  *                disappears when the receiver reaches Time Mode.
@@ -2429,10 +2434,12 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
   }
 
   /* Animated boot splash: credits first, then two phase-shifted sine waves
-   * (blue above, amber below) whose phase slowly converges until they
-   * coincide and merge into a single thick green 10 MHz wave — a visual
-   * metaphor for GPS and OCXO pulling into phase lock. A hardware
-   * checklist follows. Purely cosmetic; runs once before the layout. */
+   * (blue above, amber below) whose phase converges until they coincide and
+   * merge into a single green 10 MHz wave — a visual metaphor for GPS and
+   * OCXO pulling into phase lock. A hardware checklist follows. Purely
+   * cosmetic; runs once before the layout. Build 75: the waves as the
+   * tuner's splash draws them, in 4.5 s; up to build 74 a fade, a slower
+   * convergence, a halo and a hold took about 9 s. */
   /* Blend an RGB565 colour toward the background by factor a (0=background,
    * 1=full colour) — used for the splash wave fade-in. Channels are unpacked,
    * scaled and repacked. */
@@ -2449,9 +2456,22 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
       return (uint16_t)((r << 11) | (g << 5) | b);
   }
 
-  static void tft_splash(bool oled_ok, bool lcd_ok, bool ht_ok,
-                         bool aht_ok, bool bmp_ok, bool ina_ok)
+  /* An RGB565 colour f of the way from a to b (build 75): the waves blend
+   * toward the lock green as they converge, as in the tuner. */
+  static uint16_t tft_mix565(uint16_t a, uint16_t b, float f)
   {
+      if (f <= 0.0f) return a;
+      if (f >= 1.0f) return b;
+      int ra = (a >> 11) & 0x1F, ga = (a >> 5) & 0x3F, ba = a & 0x1F;
+      int rb = (b >> 11) & 0x1F, gb = (b >> 5) & 0x3F, bb = b & 0x1F;
+      int r = ra + (int)((rb - ra) * f), g = ga + (int)((gb - ga) * f), bl = ba + (int)((bb - ba) * f);
+      return (uint16_t)((r << 11) | (g << 5) | bl);
+  }
+
+  static void tft_splash(bool oled_ok, bool lcd_ok, bool ht_ok,
+                         bool aht_ok, bool bmp_ok, bool ina_ok, bool lm75_ok)
+  {
+      (void)aht_ok; (void)bmp_ok; (void)ina_ok; (void)lm75_ok;  /* rows below are per build */
       s_tft.fillScreen(TFT_COL_BG);
 
       /* --- title/credits drawn FIRST; they persist through the animation.
@@ -2488,12 +2508,15 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
       }
 
       /* --- two phase-shifted waves converging to synchronism ---
-       * Animation requires redrawing each frame, so each wave is erased
-       * (drawn in background colour) before the next frame is drawn. The
-       * wave band sits below the title, clear of the credits. All geometry
-       * scales with TFT_S().
-       * The waves also FADE IN: their colour is blended from the background
-       * toward full colour over the first ~3 s, a soft tonal reveal. */
+       * As the tuner's splash draws them (build 75), over SPL_MS: the waves
+       * fade up apart (the first 30 %), close on each other in place and in
+       * phase while both blend toward the lock green (the next 50 %), and
+       * hold as one green trace (the last 20 %). Timed by millis(), not by
+       * frames, so that a slower panel shows the same thing in the same time.
+       * While they only fade they do not move, so each step draws over the
+       * last; once they move, the band is erased first. The wave band sits
+       * below the title, clear of the credits. All geometry scales with
+       * TFT_S(). */
       const int   yc      = TFT_SY(108); /* wave centre line              */
       const float SPL_AMP  = TFT_S(15); /* amplitude px                   */
       const float SPL_WCYC = 5.0f;      /* cycles across the screen       */
@@ -2505,125 +2528,61 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
        * yc + (SPL_GAPB - SPL_GAP)/2 rather than at yc. */
       const int   SPL_MEET = (SPL_GAPB - SPL_GAP) / 2;
       const int   STEP     = TFT_S(4);  /* x sampling step                */
+      const uint32_t SPL_MS = 4500u;    /* the whole animation            */
 
       #define WAVE_Y(xx,yoff,ph) \
           (yc + (yoff) + (int)(SPL_AMP * sinf((float)(xx)/(float)TFT_W*6.2831853f*SPL_WCYC + (ph))))
+      #define WAVE_BAND() \
+          s_tft.fillRect(0, yc - (int)SPL_AMP - SPL_GAP - 4, TFT_W, \
+                         (int)SPL_AMP*2 + SPL_GAP + SPL_GAPB + 8, TFT_COL_BG)
 
-      /* --- FADE-IN phase: the two waves hold at their initial (out-of-phase)
-       * positions and brighten from the background to full colour over ~1.5 s.
-       * This is a dedicated, motionless stage so the tonal reveal is actually
-       * visible — during the moving convergence the eye tracks motion and a
-       * slow brightness ramp is lost. No band erase between steps here: we
-       * only ever draw brighter over the same pixels, so it truly "fades up".*/
-      {
-          const int FADE_STEPS = 24;                 /* ×45ms ≈ 1.1 s */
-          int g0u = SPL_GAP, g0b = SPL_GAPB;
-          for (int fs = 1; fs <= FADE_STEPS; fs++) {
-              float a = (float)fs / (float)FADE_STEPS;   /* 0..1 brightness */
-              uint16_t colL = tft_fade565(TFT_COL_SINEL, a);
-              uint16_t colR = tft_fade565(TFT_COL_SINER, a);
-              int ptx = 0, pty = WAVE_Y(0, -g0u, SPL_PH0);
-              int pbx = 0, pby = WAVE_Y(0, +g0b, 0.0f);
-              for (int x = STEP; x <= TFT_W; x += STEP) {
-                  int ty = WAVE_Y(x, -g0u, SPL_PH0);
-                  int by = WAVE_Y(x, +g0b, 0.0f);
-                  for (int th = 0; th <= 1; th++) {   /* 2px */
-                      s_tft.drawLine(ptx, pty+th, x, ty+th, colL);
-                      s_tft.drawLine(pbx, pby+th, x, by+th, colR);
+      const uint32_t t0 = millis();
+      bool merged = false;
+      for (;;) {
+          const float t = (float)(millis() - t0) / (float)SPL_MS;   /* 0..1 */
+          if (t >= 1.0f) break;
+          const float fade = (t < 0.30f) ? t / 0.30f : 1.0f;
+          const float conv = (t <= 0.30f) ? 0.0f : fminf(1.0f, (t - 0.30f) / 0.50f);
+          if (conv >= 0.999f) {
+              if (!merged) {
+                  /* one green trace, 3 px, once they coincide */
+                  WAVE_BAND();
+                  int px0 = 0, py0 = WAVE_Y(0, SPL_MEET, 0.0f);
+                  for (int x = STEP; x <= TFT_W; x += STEP) {
+                      int y = WAVE_Y(x, SPL_MEET, 0.0f);
+                      for (int th = -1; th <= 1; th++)
+                          s_tft.drawLine(px0, py0+th, x, y+th, TFT_COL_LOCK);
+                      px0 = x; py0 = y;
                   }
-                  ptx = x; pty = ty; pbx = x; pby = by;
+                  merged = true;
               }
-              vTaskDelay(pdMS_TO_TICKS(45));
+              vTaskDelay(pdMS_TO_TICKS(20));
+              continue;
           }
-      }
-
-      const int FRAMES = 64;       /* convergence frames             */
-      for (int fr = 0; fr <= FRAMES; fr++) {
-          float k    = (float)fr / (float)FRAMES;     /* 0..1 */
-          float ease = k * k * (3.0f - 2.0f * k);     /* smoothstep */
-          float ph   = SPL_PH0 * (1.0f - ease);           /* phase → 0 */
-          /* each wave interpolates from its own start toward the shared meet
-           * point SPL_MEET: upper from -SPL_GAP, lower from +SPL_GAPB */
-          int gu = (int)(-SPL_GAP  + (SPL_MEET - (-SPL_GAP)) * ease);
-          int gb = (int)( SPL_GAPB + (SPL_MEET -  SPL_GAPB ) * ease);
-
+          /* each wave moves from its own start toward the shared meet point
+           * SPL_MEET, the upper one's phase toward the lower one's */
+          const int   gu = (int)(-SPL_GAP  + (SPL_MEET + SPL_GAP)  * conv);
+          const int   gb = (int)( SPL_GAPB + (SPL_MEET - SPL_GAPB) * conv);
+          const float ph = SPL_PH0 * (1.0f - conv);
+          const float f  = conv * conv;     /* the blend, so the merge looks earned */
+          const uint16_t colL = tft_fade565(tft_mix565(TFT_COL_SINEL, TFT_COL_LOCK, f), fade);
+          const uint16_t colR = tft_fade565(tft_mix565(TFT_COL_SINER, TFT_COL_LOCK, f), fade);
+          if (conv > 0.0f) WAVE_BAND();
           int ptx = 0, pty = WAVE_Y(0, gu, ph);
           int pbx = 0, pby = WAVE_Y(0, gb, 0.0f);
-
-          /* erase previous frame band (covers the full initial spread) */
-          s_tft.fillRect(0, yc - (int)SPL_AMP - SPL_GAP - 4, TFT_W,
-                         (int)SPL_AMP*2 + SPL_GAP + SPL_GAPB + 8, TFT_COL_BG);
-
-          /* full brightness — the fade-in already happened above */
-          uint16_t colL = TFT_COL_SINEL;
-          uint16_t colR = TFT_COL_SINER;
-
           for (int x = STEP; x <= TFT_W; x += STEP) {
               int ty = WAVE_Y(x, gu, ph);
               int by = WAVE_Y(x, gb, 0.0f);
-              /* 2px thickness */
-              for (int th = 0; th <= 1; th++) {
+              for (int th = 0; th <= 1; th++) {   /* 2px */
                   s_tft.drawLine(ptx, pty+th, x, ty+th, colL);
                   s_tft.drawLine(pbx, pby+th, x, by+th, colR);
               }
               ptx = x; pty = ty; pbx = x; pby = by;
           }
-          vTaskDelay(pdMS_TO_TICKS(45));    /* ~2.9 s convergence */
+          vTaskDelay(pdMS_TO_TICKS(20));
       }
-
-      /* --- merge: erase band, draw one 4px green wave --- */
-      s_tft.fillRect(0, yc - (int)SPL_AMP - SPL_GAP - 4, TFT_W,
-                     (int)SPL_AMP*2 + SPL_GAP + SPL_GAPB + 8, TFT_COL_BG);
-      {
-          int px0 = 0, py0 = WAVE_Y(0, SPL_MEET, 0.0f);
-          for (int x = STEP; x <= TFT_W; x += STEP) {
-              int y = WAVE_Y(x, SPL_MEET, 0.0f);
-              for (int t = -1; t <= 2; t++)   /* 4px core */
-                  s_tft.drawLine(px0, py0+t, x, y+t, TFT_COL_LOCK);
-              px0 = x; py0 = y;
-          }
-      }
-
-      /* --- HALO: a green glow that first SWELLS out of the locked wave, then
-       * dissipates — a clear "settling into lock" flourish. Brightness is a
-       * triangular envelope over the whole pulse (rise then fall) multiplied
-       * by a radial falloff (dimmer further from the 4px core). 12px reach,
-       * many steps and a long duration so the bloom is unmistakable. The
-       * core is redrawn each step so it stays crisp on top of the glow. */
-      {
-          const int   HALO_STEPS = 60;                 /* ×55ms ≈ 3.3 s */
-          const int   HALO_MAX   = TFT_S(12);          /* glow reach px */
-          for (int hs = 0; hs < HALO_STEPS; hs++) {
-              float u = (float)hs / (float)(HALO_STEPS - 1);   /* 0..1 */
-              /* triangular envelope: 0 → 1 at the middle → 0 */
-              float env = (u < 0.5f) ? (u * 2.0f) : (2.0f - u * 2.0f);
-              env = env * env * (3.0f - 2.0f * env);           /* smoothstep */
-
-              s_tft.fillRect(0, yc + SPL_MEET - (int)SPL_AMP - HALO_MAX - 1, TFT_W,
-                             2*((int)SPL_AMP + HALO_MAX + 1), TFT_COL_BG);
-              int px0 = 0, py0 = WAVE_Y(0, SPL_MEET, 0.0f);
-              for (int x = STEP; x <= TFT_W; x += STEP) {
-                  int y = WAVE_Y(x, SPL_MEET, 0.0f);
-                  /* glow rings, dim → outer */
-                  for (int off = HALO_MAX; off >= 3; off--) {
-                      float radial = 1.0f - (float)(off - 2) / (float)(HALO_MAX - 1);
-                      float a = env * radial * 0.85f;
-                      if (a < 0.02f) continue;
-                      uint16_t gc = tft_fade565(TFT_COL_LOCK, a);
-                      s_tft.drawLine(px0, py0-off, x, y-off, gc);
-                      s_tft.drawLine(px0, py0+off, x, y+off, gc);
-                  }
-                  for (int t = -1; t <= 2; t++)   /* crisp 4px core on top */
-                      s_tft.drawLine(px0, py0+t, x, y+t, TFT_COL_LOCK);
-                  px0 = x; py0 = y;
-              }
-              vTaskDelay(pdMS_TO_TICKS(55));
-          }
-      }
+      #undef WAVE_BAND
       #undef WAVE_Y
-
-      /* hold the synchronised wave so the eye can rest */
-      vTaskDelay(pdMS_TO_TICKS(1800));
 
       /* clear the wave band to make room for the checklist */
       s_tft.fillRect(0, yc - (int)SPL_AMP - SPL_GAP - 4, TFT_W,
@@ -2634,12 +2593,29 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
        * device absent from the build is omitted entirely rather than shown
        * as "not detected". `ok` reflects runtime detection: a compiled-in
        * device that wasn't found stays as an orange [ ]. OCXO/GPS are always
-       * present. Sensors collapse to one row, shown if ANY sensor is built
-       * in. */
+       * present. Each sensor built in has a row of its own (build 75; up to
+       * build 74 one row for AHT, BMP and INA together, [x] when any of them
+       * answered, and none for the LM75). */
+#ifdef GPSDO_GPS_TIMING
+      /* The receiver as the survey's check at boot found it (build 75; up to
+       * build 74 "LEA timing (SVIN)" for every receiver, a ZED-F9T's too): its
+       * name and its mode - without the mode if the row would be too wide. */
+      static char gps_lbl[48];
+      {
+          const char *nm = gnss_rx_name();
+          const char *mode = !g_svin_enabled      ? " (SVIN off)"
+                           : gnss_rx_navigation() ? " navigation"
+                           : nm                   ? " timing (SVIN)" : " (SVIN)";
+          snprintf(gps_lbl, sizeof gps_lbl, "GPS   %s%s", nm ? nm : "timing receiver", mode);
+          TFT_FONT_DATA(s_tft);
+          if (s_tft.textWidth(gps_lbl) > TFT_W - TFT_S(72) - 4)
+              snprintf(gps_lbl, sizeof gps_lbl, "GPS   %s", nm ? nm : "timing receiver");
+      }
+#endif
       struct { const char *label; bool ok; bool show; } rows[] = {
           { "OCXO  discipline loop", true,   true   },
 #ifdef GPSDO_GPS_TIMING
-          { "GPS   LEA timing (SVIN)", true,  true  },
+          { gps_lbl,                 true,   true   },
 #else
           { "GPS   NEO receiver",     true,  true   },
 #endif
@@ -2682,13 +2658,18 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
 #elif defined(GPSDO_TM1637)
           { "TM1637 clock HH:MM",     true,   true   },
 #endif
-          { "Sensors AHT/BMP/INA",   (aht_ok||bmp_ok||ina_ok),
-#if defined(GPSDO_AHT10) || defined(GPSDO_BMP280_I2C) || defined(GPSDO_INA219)
-                                              true
-#else
-                                              false
+#ifdef GPSDO_AHT10
+          { "AHT10/20 temp/humidity", aht_ok, true   },
 #endif
-          },
+#ifdef GPSDO_BMP280_I2C
+          { "BMP280 temp/pressure",   bmp_ok, true   },
+#endif
+#ifdef GPSDO_INA219
+          { "INA219 supply V/I",      ina_ok, true   },
+#endif
+#ifdef GPSDO_LM75
+          { "LM75  temperature",      lm75_ok, true  },
+#endif
           /* LTIC is read-only (we sample its ADC, can't probe presence), so
            * show [x] when compiled in — like the TM1637/TFT. */
 #ifdef GPSDO_LTIC
@@ -3016,7 +2997,14 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
                * is "Survey" rather than "Survey-in" so the worst case (a
                * poor-signal fix: four-digit seconds AND three-digit metres)
                * still fits the 320-px panel in font 4. */
-              if (g_svin_active)
+              if (g_svin_active && g_svin_now_mm && g_svin_now_mm < 1000u)
+                  /* below a metre in millimetres (build 77): a long survey
+                   * ends at a few centimetres, which whole metres showed as
+                   * "+/-0m". Five-digit seconds with three-digit millimetres
+                   * still fit the panel in font 4. */
+                  snprintf(s, sizeof(s), "Survey %us +/-%umm",
+                           (unsigned)g_svin_dur, (unsigned)g_svin_now_mm);
+              else if (g_svin_active)
                   snprintf(s, sizeof(s), "Survey %us +/-%um",
                            (unsigned)g_svin_dur, (unsigned)g_svin_acc_m);
               else if (g_warmup_active)
@@ -3900,7 +3888,7 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
 
           /* States, in the order they outrank each other:
            *   7 test mode        TEST: the loop off, the DAC by hand (build 72)
-           *   3 auto holdover    the fix was lost; nothing else matters
+           *   3 auto holdover    the reference lost (g_hold_why says how)
            *   2 manual holdover  the operator froze it; likewise
            *   0 no fix           there is nothing to discipline against
            *   4 warm-up          the oscillator is not ready to be judged
@@ -3927,13 +3915,18 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
            * g_svin_background already means the right thing: set at the survey
            * timeout, and only if the receiver was actually replying, then
            * cleared the moment Time Mode arrives. */
-          const bool svin = g_svin_background;
+          /* Why an automatic holdover is on (build 74: g_hold_why, from the
+           * holdover step). A restart has no survey to speak of, and the
+           * longest text, "(GNSS restart)", leaves no room for one at 320. */
+          const uint8_t why = (st == 3u) ? (uint8_t)(g_hold_why & 7u) : 0u;
+          const bool svin = g_svin_background && !(st == 3u && why == HOLD_WHY_GR);
 
           /* The survey state must be part of the redraw key. Keyed on `st`
            * alone, the bar would hold its old text until the fix state happened
-           * to change — which, once disciplined, could be hours. */
+           * to change — which, once disciplined, could be hours. And so must
+           * the holdover's reason (build 74). */
           static uint8_t prev_key = 0xFF;
-          const uint8_t key = (uint8_t)(st | (svin ? 0x10u : 0u));
+          const uint8_t key = (uint8_t)(st | (svin ? 0x10u : 0u) | (uint8_t)(why << 5));
           if (key != prev_key) {
               prev_key = key;
               uint16_t bg; const char *base;
@@ -3941,7 +3934,13 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
                   case 7:  bg = TFT_COL_TEST;  base = "TEST MODE  LOOP OFF";   break;
                   case 1:  bg = TFT_COL_LOCK;  base = "DISCIPLINED  FIX OK";   break;
                   case 2:  bg = TFT_COL_HOLD;  base = "HOLDOVER (manual)";     break;
-                  case 3:  bg = TFT_COL_ALERT; base = "HOLDOVER (fix lost)";   break;
+                  case 3:  bg = TFT_COL_ALERT;
+                           base = why == HOLD_WHY_GR   ? "HOLDOVER (GNSS restart)"
+                                : why == HOLD_WHY_GI   ? "HOLDOVER (integrity)"
+                                : why == HOLD_WHY_PPS  ? "HOLDOVER (1PPS lost)"
+                                : why == HOLD_WHY_BACK ? "HOLDOVER (fix back)"
+                                                       : "HOLDOVER (fix lost)";
+                           break;
                   case 4:  bg = TFT_COL_HOLD;  base = "OCXO WARMUP";           break;
                   case 5:  bg = TFT_COL_HOLD;  base = "CALIBRATING";           break;
                   /* Amber, not green: the fix is good and the loop is working,
@@ -4204,7 +4203,7 @@ extern volatile uint16_t g_calib_remaining;
 extern volatile bool     g_warmup_active;
 extern volatile uint16_t g_warmup_remaining;
 extern volatile bool     g_svin_active;
-extern volatile uint16_t g_svin_dur;
+extern volatile uint32_t g_svin_dur;
 extern volatile uint16_t g_svin_acc_m;
 
 /* -----------------------------------------------------------------------
@@ -4464,7 +4463,7 @@ void vDisplayTask(void *pvParameters)
             vTaskDelay(pdMS_TO_TICKS(10));
 
         bool oled_ok = false, lcd_ok = false, ht_ok = false;
-        bool aht_ok = false, bmp_ok = false, ina_ok = false;
+        bool aht_ok = false, bmp_ok = false, ina_ok = false, lm75_ok = false;
 #ifdef GPSDO_OLED
         oled_ok = s_oled_ok;
 #endif
@@ -4483,7 +4482,10 @@ void vDisplayTask(void *pvParameters)
 #ifdef GPSDO_INA219
         ina_ok = s_ina_ok;
 #endif
-        tft_splash(oled_ok, lcd_ok, ht_ok, aht_ok, bmp_ok, ina_ok);
+#ifdef GPSDO_LM75
+        lm75_ok = s_lm75_ok;
+#endif
+        tft_splash(oled_ok, lcd_ok, ht_ok, aht_ok, bmp_ok, ina_ok, lm75_ok);
         tft_draw_layout();
     }
 #endif

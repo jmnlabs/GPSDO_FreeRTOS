@@ -2,7 +2,7 @@
  * gpsdo_build.cpp — CRC-32 of the running flash image. See the header for why
  * the compile timestamp alone was not enough.
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  */
 #include "gpsdo_build.h"
 #include "stm32f4xx_hal.h"     /* the flash check writes one word (build 72) */

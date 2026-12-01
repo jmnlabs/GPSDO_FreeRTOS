@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_span.h  —  two EFC spans, two calibrations, one jumper on PB14
  *
- * Part of GPSDO v1.08.65rt
+ * Part of GPSDO v1.10.77rt
  *
  * WHAT THIS IS FOR
  * ----------------

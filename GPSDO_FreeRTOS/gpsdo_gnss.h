@@ -1,7 +1,8 @@
 /* ======================================================================
- * gpsdo_gnss.h — GNSS integrity, masks, delays and constellations (build 72)
+ * gpsdo_gnss.h — GNSS integrity, masks, delays, constellations and signals
+ *                (build 72; the signals build 75)
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  *
  * What the commercial timing receivers' hosts read and set and this firmware
  * did not:
@@ -19,6 +20,8 @@
  *              the receiver's pulse and so the disciplined one: they matter
  *              to anyone using the PPS as time, not to the frequency.
  *   SYSTEMS    which constellations the receiver uses (GNSS).
+ *   SIGNALS    which of each system's signals an F9 tracks - its L1 signal
+ *              always, and its L2- or L5-band one (GSIG, build 75).
  *   IDENTITY   what the receiver is: MON-VER's model, firmware and protocol,
  *              and from them its generation and whether it is a timing one.
  *   RESTART    GR: the receiver reset and set up again (gpsdo_gps.cpp), with
@@ -46,6 +49,8 @@ extern bool    g_gnss_elev_set; /* GE: an elevation mask of the operator's      
 extern int8_t  g_gnss_elev;     /*     degrees, 0..60                                  */
 extern uint8_t g_gnss_mincno;   /* GC: per-satellite C/N0 floor, dBHz; 0 = receiver's   */
 extern uint8_t g_gnss_sys;      /* GNSS: systems (UBXM_SYS_*); 0 = receiver's own       */
+extern uint16_t g_gnss_sig;     /* GSIG: signals (UBXM_SIG_*), each system's L1 among
+                                 *       them (UBXM_SIG_L1); 0 = receiver's own          */
 extern bool    g_tp_set;        /* CD: the two delays below are the operator's          */
 extern int16_t g_tp_cable_ns;
 extern int32_t g_tp_user_ns;
@@ -59,9 +64,11 @@ extern volatile bool g_ubx_ok;
 /* The systems g_gnss_sys may name: GPS, SBAS, Galileo, BeiDou, QZSS, GLONASS,
  * as bits over u-blox's gnssId (UBXM_SYS_* in gpsdo_ubx_mon_core.h). */
 #define GNSS_SYS_VALID  0x6Fu
+/* Each system's L1 signal, in every g_gnss_sig but 0 (UBXM_SIG_L1). */
+#define GNSS_SIG_L1     0x4491u
 
 enum { GNSS_APPLY_MASKS = 0x01, GNSS_APPLY_DELAYS = 0x02, GNSS_APPLY_SYS = 0x04,
-       GNSS_READ = 0x08 };
+       GNSS_READ = 0x08, GNSS_APPLY_SIG = 0x10 };
 
 /* The GPS task: every byte of the receiver's stream, and every pass. */
 void gnss_feed(uint8_t b);
@@ -80,6 +87,18 @@ const char *gnss_fault_name(uint8_t f);
 
 /* "GPS+GAL+QZSS" for a UBXM_SYS_* mask, into buf (>= 40 bytes). */
 const char *gnss_sys_text(uint8_t m, char *buf);
+
+/* The signals (GSIG, build 75): "GPS L1CA+L2C, GAL E1+E5B, ..." for a
+ * UBXM_SIG_* mask, system by system as gnss_sys_text() orders them, into buf
+ * (>= GNSS_SIG_TEXT bytes); "none" for no signal at all. */
+#define GNSS_SIG_TEXT 112
+const char *gnss_sig_text(uint16_t m, char *buf);
+/* GSIG's argument into a UBXM_SIG_* mask, without the L1 signals it always
+ * keeps: L1 (nothing more), L2 or L1L2, L5 or L1L5 (that band's signals),
+ * and signals by name - GPS_L2C, or a system followed by its own, as the
+ * report prints them: "GPS L2C, GAL E5B". Words apart by spaces, commas or
+ * '+', any case. False, with *m untouched, on a word it does not know. */
+bool gnss_sig_parse(const char *arg, uint16_t *m);
 
 void gnss_report(void (*putln)(const char *));
 
@@ -121,5 +140,12 @@ bool gnss_identity(gnss_id_t *out);
 bool gnss_receiver_restarted(void);
 void gnss_note_uptime(uint32_t msss);   /* a NAV-STATUS the GPS task asked for itself */
 void gnss_uptime_forget(void);          /* after the GPS tunnel, and a change of systems */
+
+/* For the TFT's boot list (build 75, gpsdo_gps.cpp): the name the receiver's
+ * lines start with - "ZED-F9T", "LEA-M8T", "u-blox 6" - or NULL while it has
+ * not said what it is; and whether the survey's check at boot found it no
+ * timing receiver (navigation mode). */
+const char *gnss_rx_name(void);
+bool gnss_rx_navigation(void);
 
 #endif /* GPSDO_GNSS_H */

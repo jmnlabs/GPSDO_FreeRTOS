@@ -2,7 +2,7 @@
  * gpsdo_ubx_mon_core.cpp — UBX frames for GNSS integrity and receiver
  *                          settings, hardware-independent (build 72)
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  *
  * See gpsdo_ubx_mon_core.h for the layouts. No Arduino here: the same file is
  * built into tools/hosttests/ubxmon_test.cpp.

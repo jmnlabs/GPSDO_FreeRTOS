@@ -1,7 +1,7 @@
 /*
  * gpsdo_dac_ext.h — external SPI DAC on the control-voltage output: AD5680.
  *
- * Part of GPSDO v1.10.73rt
+ * Part of GPSDO v1.10.77rt
  *
  * IMPLEMENTED for the AD5680 (18-bit, external reference), bit-banged GPIO.
  * See gpsdo_dac_ext.cpp for the word format, clocking and the critical section.

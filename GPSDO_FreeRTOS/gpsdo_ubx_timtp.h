@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_ubx_timtp.h — UBX-TIM-TP sawtooth (quantization-error) correction
  *
- * Part of GPSDO v1.08.63rt
+ * Part of GPSDO v1.10.77rt
  *
  * See gpsdo_ubx_timtp.cpp for the full description. Passive UBX sniffer that
  * extracts qErr (quantization error) from UBX-TIM-TP and offers it as a
@@ -47,6 +47,8 @@ extern volatile bool     g_qerr_valid;    /* fresh qErr available           */
 extern volatile float    g_qerr_ns;       /* latest qErr [ns]               */
 extern volatile uint32_t g_qerr_count;    /* total frames parsed            */
 extern volatile uint32_t g_qerr_last_ms;  /* millis() of last valid frame   */
+extern volatile uint8_t  g_pvt_numsv;     /* NAV-PVT numSV (build 76)       */
+extern volatile uint32_t g_pvt_ms;        /* millis() of the last NAV-PVT   */
 
 /* The TIM-TP `flags` byte (offset 14). Bit 3 = mode:
  *   0 = qErr describes THIS pulse (towMS)

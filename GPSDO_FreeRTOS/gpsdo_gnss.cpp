@@ -1,7 +1,8 @@
 /* ======================================================================
- * gpsdo_gnss.cpp — GNSS integrity, masks, delays and constellations (build 72)
+ * gpsdo_gnss.cpp — GNSS integrity, masks, delays, constellations and
+ *                  signals (build 72; the signals build 75)
  *
- * Part of GPSDO v1.10.73rt
+ * Part of GPSDO v1.10.77rt
  *
  * See gpsdo_gnss.h. All of it runs in the GPS task, beside TinyGPS++ and the
  * TIM-TP sniffer: gnss_feed() sees every byte, gnss_tick() runs every pass
@@ -33,6 +34,7 @@ bool    g_gnss_elev_set = false;
 int8_t  g_gnss_elev     = 5;
 uint8_t g_gnss_mincno   = 0u;
 uint8_t g_gnss_sys      = 0u;
+uint16_t g_gnss_sig     = 0u;
 bool    g_tp_set        = false;
 int16_t g_tp_cable_ns   = 0;
 int32_t g_tp_user_ns    = 0;
@@ -59,6 +61,147 @@ const char *gnss_sys_text(uint8_t m, char *b)
     }
     if (!b[0]) strcat(b, "none");
     return b;
+}
+
+/* ---- the signals (GSIG, build 75) ----
+ * An F9's per-signal keys, in the order they are printed: system by system as
+ * gnss_sys_text() orders the systems, each one's L1 signal first. A signal
+ * not named here - BeiDou B1C, NavIC L5 - is never sent: the receiver keeps
+ * what it has. */
+static const struct { uint16_t bit; uint32_t key; uint8_t sys; const char *name; } SIG_T[16] = {
+    { UBXM_SIG_GPS_L1CA,  UBXM_K_GPS_L1CA,  UBXM_SYS_GPS,  "L1CA" },
+    { UBXM_SIG_GPS_L2C,   UBXM_K_GPS_L2C,   UBXM_SYS_GPS,  "L2C"  },
+    { UBXM_SIG_GPS_L5,    UBXM_K_GPS_L5,    UBXM_SYS_GPS,  "L5"   },
+    { UBXM_SIG_GAL_E1,    UBXM_K_GAL_E1,    UBXM_SYS_GAL,  "E1"   },
+    { UBXM_SIG_GAL_E5A,   UBXM_K_GAL_E5A,   UBXM_SYS_GAL,  "E5A"  },
+    { UBXM_SIG_GAL_E5B,   UBXM_K_GAL_E5B,   UBXM_SYS_GAL,  "E5B"  },
+    { UBXM_SIG_GLO_L1,    UBXM_K_GLO_L1,    UBXM_SYS_GLO,  "L1"   },
+    { UBXM_SIG_GLO_L2,    UBXM_K_GLO_L2,    UBXM_SYS_GLO,  "L2"   },
+    { UBXM_SIG_BDS_B1,    UBXM_K_BDS_B1,    UBXM_SYS_BDS,  "B1"   },
+    { UBXM_SIG_BDS_B2,    UBXM_K_BDS_B2,    UBXM_SYS_BDS,  "B2"   },
+    { UBXM_SIG_BDS_B2A,   UBXM_K_BDS_B2A,   UBXM_SYS_BDS,  "B2A"  },
+    { UBXM_SIG_QZSS_L1CA, UBXM_K_QZSS_L1CA, UBXM_SYS_QZSS, "L1CA" },
+    { UBXM_SIG_QZSS_L1S,  UBXM_K_QZSS_L1S,  UBXM_SYS_QZSS, "L1S"  },
+    { UBXM_SIG_QZSS_L2C,  UBXM_K_QZSS_L2C,  UBXM_SYS_QZSS, "L2C"  },
+    { UBXM_SIG_QZSS_L5,   UBXM_K_QZSS_L5,   UBXM_SYS_QZSS, "L5"   },
+    { UBXM_SIG_SBAS_L1CA, UBXM_K_SBAS_L1CA, UBXM_SYS_SBAS, "L1CA" } };
+#define SIG_N (sizeof(SIG_T) / sizeof(SIG_T[0]))
+static_assert(GNSS_SIG_L1 == UBXM_SIG_L1, "gpsdo_gnss.h's GNSS_SIG_L1 is UBXM_SIG_L1");
+
+static const char *sys_name(uint8_t bit)
+{
+    switch (bit) {
+        case UBXM_SYS_GPS:  return "GPS";
+        case UBXM_SYS_GAL:  return "GAL";
+        case UBXM_SYS_GLO:  return "GLO";
+        case UBXM_SYS_BDS:  return "BDS";
+        case UBXM_SYS_QZSS: return "QZSS";
+        case UBXM_SYS_SBAS: return "SBAS";
+        default:            return "?";
+    }
+}
+
+const char *gnss_sig_text(uint16_t m, char *b)
+{
+    uint8_t sys = 0;
+    b[0] = '\0';
+    for (unsigned i = 0; i < SIG_N; i++) {
+        if (!(m & SIG_T[i].bit)) continue;
+        if (SIG_T[i].sys != sys) {
+            if (b[0]) strcat(b, ", ");
+            strcat(b, sys_name(SIG_T[i].sys));
+            strcat(b, " ");
+            sys = SIG_T[i].sys;
+        } else {
+            strcat(b, "+");
+        }
+        strcat(b, SIG_T[i].name);
+    }
+    if (!b[0]) strcat(b, "none");
+    return b;
+}
+
+static bool sig_ieq(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        const char x = (*a >= 'a' && *a <= 'z') ? (char)(*a - 32) : *a;
+        const char y = (*b >= 'a' && *b <= 'z') ? (char)(*b - 32) : *b;
+        if (x != y) return false;
+    }
+    return *a == *b;
+}
+
+/* the system a name stands for (UBXM_SYS_*), 0 for none */
+static uint8_t sig_sys(const char *w)
+{
+    static const uint8_t S[] = { UBXM_SYS_GPS, UBXM_SYS_GAL, UBXM_SYS_GLO, UBXM_SYS_BDS,
+                                 UBXM_SYS_QZSS, UBXM_SYS_SBAS };
+    for (unsigned i = 0; i < sizeof(S); i++)
+        if (sig_ieq(w, sys_name(S[i]))) return S[i];
+    return 0;
+}
+
+/* that system's signal of that name (UBXM_SIG_*), 0 for none */
+static uint16_t sig_bit(uint8_t sys, const char *w)
+{
+    for (unsigned i = 0; i < SIG_N; i++)
+        if (SIG_T[i].sys == sys && sig_ieq(w, SIG_T[i].name)) return SIG_T[i].bit;
+    return 0;
+}
+
+bool gnss_sig_parse(const char *arg, uint16_t *out)
+{
+    uint16_t m = 0;
+    uint8_t  sys = 0;          /* the system the words after it belong to    */
+    bool     want = false;     /* a system named and none of its signals yet */
+    bool     any = false;
+    const char *p = arg;
+    for (;;) {
+        char w[12];
+        unsigned k = 0;
+        while (*p == ' ' || *p == ',' || *p == '+') p++;
+        if (!*p) break;
+        while (*p && *p != ' ' && *p != ',' && *p != '+') {
+            if (k < sizeof(w) - 1u) w[k] = *p;
+            k++; p++;
+        }
+        if (k >= sizeof(w)) return false;            /* longer than any name */
+        w[k] = '\0';
+        any = true;
+        char *u = strchr(w, '_');
+        if (u) {                                      /* GPS_L2C                */
+            *u = '\0';
+            const uint8_t s = sig_sys(w);
+            const uint16_t b = s ? sig_bit(s, u + 1) : 0u;
+            if (!b || want) return false;
+            m |= b; sys = 0;
+            continue;
+        }
+        const uint8_t s = sig_sys(w);
+        if (s) {                                      /* GPS, and its signals   */
+            if (want) return false;
+            sys = s; want = true;
+            continue;
+        }
+        if (sig_ieq(w, "L1L2") || sig_ieq(w, "L1L5")) {
+            if (want) return false;
+            m |= sig_ieq(w, "L1L2") ? UBXM_SIG_L2 : UBXM_SIG_L5; sys = 0;
+            continue;
+        }
+        if (sys) {                                    /* GPS L2C: in its system */
+            const uint16_t b = sig_bit(sys, w);
+            if (!b) return false;
+            m |= b; want = false;
+            continue;
+        }
+        if (sig_ieq(w, "L1")) continue;               /* a band, on its own     */
+        if (sig_ieq(w, "L2")) { m |= UBXM_SIG_L2; continue; }
+        if (sig_ieq(w, "L5")) { m |= UBXM_SIG_L5; continue; }
+        return false;
+    }
+    if (!any || want) return false;
+    *out = m;
+    return true;
 }
 
 #ifdef GPSDO_UBX_CONFIG
@@ -89,6 +232,11 @@ static uint8_t    s_rx_cno = 0, s_rx_sys = 0;
  * (a key it does not know would make CFG-VALSET refuse the whole frame), and
  * their values. */
 static uint8_t    s_sig_known = 0, s_sig_val = 0;
+/* Its signals (GSIG, build 75) the same way, a bit for each per-signal key
+ * (UBXM_SIG_*): the keys it answered for, their values, and the values as
+ * first read - "the receiver's own"; written this boot. */
+static uint16_t   s_sg_known = 0, s_sg_val = 0, s_o_sg = 0, s_or_sg = 0;
+static bool       s_w_sg = false;
 static ubxm_tp5_t s_rx_tp5;
 static bool       s_first_read = true;
 static bool       s_o_elev = false, s_o_cno = false, s_o_tp5 = false, s_o_sys = false;
@@ -124,6 +272,7 @@ static char     s_line[128];
 static bool     s_j_elev = false, s_j_cno = false;
 static int8_t   s_v_elev = 0;
 static uint8_t  s_v_cno = 0, s_v_sys = 0;
+static uint16_t s_v_sg = 0, s_k_sg = 0;        /* the signals, and the keys sent */
 static int16_t  s_v_cable = 0;
 static int32_t  s_v_user = 0;
 static const char *s_via = "";
@@ -341,6 +490,18 @@ static void got_frame(void)
             s_rx_sys = (uint8_t)(s_sig_val & s_sig_known); s_have_sys = true;
             if (s_first_read) { s_or_sys = s_rx_sys; s_o_sys = true; }
         }
+        /* The signals (build 75), gathered the same way from the answers to
+         * their own requests. */
+        for (unsigned j = 0; j < SIG_N; j++) {
+            if (!ubxm_dec_valget(s_p.pl, n, SIG_T[j].key, &v)) continue;
+            const uint16_t b = SIG_T[j].bit;
+            s_sg_known |= b;
+            if (v) s_sg_val |= b; else s_sg_val &= (uint16_t)~b;
+            if (s_first_read && !(s_o_sg & b)) {
+                s_o_sg |= b;
+                if (v) s_or_sg |= b; else s_or_sg &= (uint16_t)~b;
+            }
+        }
     }
 }
 
@@ -482,8 +643,13 @@ static void job_read(void)
 {
     /* Three CFG-VALGETs, not one: a Gen9 refuses a request with a key it does
      * not know, and the systems' keys are the likeliest to differ (SBAS on
-     * its own). Legacy receivers refuse all three, as they did the one. */
-    uint32_t keys[5];
+     * its own). Legacy receivers refuse all three, as they did the one.
+     * The signals' keys (build 75) only on a Gen9, a band at a time: an L1/L2
+     * F9 has no L5 key and an L1/L5 one no L2 key, and SBAS and QZSS L1S on
+     * their own again. */
+    static const uint16_t SIG_ASK[5] = { (uint16_t)(UBXM_SIG_L1 & ~UBXM_SIG_SBAS_L1CA),
+        UBXM_SIG_SBAS_L1CA, UBXM_SIG_L2, UBXM_SIG_L5, UBXM_SIG_QZSS_L1S };
+    uint32_t keys[6];
     if (s_step > 0 && waited() == 0) return;
     switch (s_step) {
         case 0: tx(ubxm_build_poll(s_f, sizeof(s_f), 0x06, 0x24)); sleep_ms(300); break;
@@ -503,6 +669,12 @@ static void job_read(void)
             tx(ubxm_build_valget(s_f, sizeof(s_f), keys, 1)); sleep_ms(400); break;
         case 7:                                   /* MON-VER: what it is (build 72) */
             tx(ubxm_build_poll(s_f, sizeof(s_f), 0x0A, 0x04)); sleep_ms(400); break;
+        case 8: case 9: case 10: case 11: case 12: {
+            if (s_gen != 9u) { s_step = 13; return; }
+            uint8_t k = 0;
+            for (unsigned j = 0; j < SIG_N; j++)
+                if (SIG_ASK[s_step - 8u] & SIG_T[j].bit) keys[k++] = SIG_T[j].key;
+            tx(ubxm_build_valget(s_f, sizeof(s_f), keys, k)); sleep_ms(400); break; }
         default:
             s_first_read = false;                 /* what was seen now is "the receiver's own" */
             job_done();
@@ -774,6 +946,100 @@ static void job_sys(void)
     }
 }
 
+/* ---- the signals (GSIG, build 75) ---- */
+
+/* head, then text, on lines of at most 79 characters: a text too long for
+ * one is broken after one of its commas, and the lines after the first start
+ * under its first character. The signals of six systems do not fit one. Each
+ * line is made in l (128 bytes): the GPS task's own buffer, kept off its
+ * stack, or the command line's. */
+static char s_sgt[GNSS_SIG_TEXT], s_pl[128];     /* the GPS task's */
+static void put_list(void (*put)(const char *), const char *head, const char *text, char *l)
+{
+    const size_t h = strlen(head);
+    const size_t room = (h < 60u) ? 79u - h : 20u;
+    const char *p = text;
+    bool first = true;
+    do {
+        size_t n = strlen(p);
+        if (n > room) {
+            size_t cut = 0;
+            for (size_t i = 0; i < room; i++)
+                if (p[i] == ',' && p[i + 1] == ' ') cut = i + 1;     /* the comma stays */
+            if (cut) n = cut;
+        }
+        snprintf(l, 128, "%-*s%.*s", (int)h, first ? head : "", (int)n, p);
+        put(l);
+        first = false;
+        p += n;
+        while (*p == ' ') p++;
+    } while (*p);
+}
+
+static void sig_result(bool ok)
+{
+    snprintf(s_line, sizeof(s_line), "%s - %s", gnss_sig_text((uint16_t)(s_v_sg & s_k_sg), s_sgt),
+             ok ? "set (CFG-VALSET)" : "the receiver did not take it");
+    put_list(say, "GNSS: signals ", s_line, s_pl);
+    if (ok) {
+        s_w_sg = true;
+        s_sg_val = (uint16_t)((s_sg_val & ~s_k_sg) | (s_v_sg & s_k_sg));
+        say("GNSS: the receiver restarts its tracking for this; a survey-in may start again");
+        gnss_uptime_forget();              /* that restart is not one to set it up again for */
+    }
+}
+
+/* Only the keys the receiver answered for at the read: one it does not know
+ * would have the whole frame refused, and a signal it has no key for it
+ * cannot track. Each system's L1 signal goes on with the others, so a band
+ * is never asked for without the one it is tracked beside. Any change to
+ * these keys resets the receiver's GNSS subsystem (u-blox), so nothing is
+ * sent when nothing differs; a u-blox 6, 7 or 8 has none of them. */
+static void job_sig(void)
+{
+    int r = 0;
+    if (s_step != 0 && (r = waited()) == 0) return;
+    switch (s_step) {
+    case 0: {
+        if (!g_gnss_sig && !(s_w_sg && s_o_sg)) { job_done(); return; }
+        if (s_gen != 9u || !s_sg_known) {
+            if (g_gnss_sig)
+                say(s_gen == 9u ? "GNSS: signals (GSIG) - no answer for any of their keys: nothing sent"
+                                : "GNSS: signals (GSIG) - only a Gen9 receiver has them: nothing sent");
+            job_done();
+            return;
+        }
+        s_v_sg = g_gnss_sig ? (uint16_t)(g_gnss_sig | UBXM_SIG_L1) : s_or_sg;
+        /* SBAS L1C/A and QZSS L1S only when named (build 76): left as the
+         * receiver has them otherwise - not switched on, nor off. */
+        s_k_sg = g_gnss_sig ? (uint16_t)(s_sg_known & ~(UBXM_SIG_AUG & ~g_gnss_sig))
+                            : (uint16_t)(s_sg_known & s_o_sg);
+        if (!((s_sg_val ^ s_v_sg) & s_k_sg)) {
+            snprintf(s_line, sizeof(s_line), "%s - already what the receiver runs",
+                     gnss_sig_text((uint16_t)(s_v_sg & s_k_sg), s_sgt));
+            put_list(say, "GNSS: signals ", s_line, s_pl);
+            job_done();
+            return;
+        }
+        ubxm_kv_t kv[SIG_N]; uint8_t k = 0;
+        for (unsigned j = 0; j < SIG_N; j++) {
+            if (!(s_k_sg & SIG_T[j].bit)) continue;
+            kv[k].key = SIG_T[j].key; kv[k].val = (s_v_sg & SIG_T[j].bit) ? 1 : 0; k++;
+        }
+        tx(ubxm_build_valset(s_f, sizeof(s_f), kv, k));
+        expect(W_ACK, 0x06, 0x8A, GN_WAIT_MS);
+        s_step = 1;
+        return; }
+    case 1:
+        sig_result(r == 1);
+        job_done();
+        return;
+    default:
+        job_done();
+        return;
+    }
+}
+
 /* ---- the integrity verdict, and its transitions ----
  * The verdict every pass; the line that announces a change only outside the
  * window before a PPS edge, so it is said on the first pass after it. A fault
@@ -827,13 +1093,15 @@ void gnss_tick(void)
         if (g_gnss_elev_set || g_gnss_mincno) j |= GNSS_APPLY_MASKS;
         if (g_tp_set)                         j |= GNSS_APPLY_DELAYS;
         if (g_gnss_sys)                       j |= GNSS_APPLY_SYS;
+        if (g_gnss_sig)                       j |= GNSS_APPLY_SIG;
         jobs_or(j);
     }
 
     if (s_job == 0 && s_jobs) {
         const uint8_t jb = s_jobs;
         s_job = (jb & GNSS_READ) ? GNSS_READ : (jb & GNSS_APPLY_MASKS) ? GNSS_APPLY_MASKS
-              : (jb & GNSS_APPLY_DELAYS) ? GNSS_APPLY_DELAYS : GNSS_APPLY_SYS;
+              : (jb & GNSS_APPLY_DELAYS) ? GNSS_APPLY_DELAYS
+              : (jb & GNSS_APPLY_SYS) ? GNSS_APPLY_SYS : GNSS_APPLY_SIG;
         s_step = 0;
     }
     if (s_job) {
@@ -841,7 +1109,8 @@ void gnss_tick(void)
             case GNSS_READ:         job_read();   break;
             case GNSS_APPLY_MASKS:  job_masks();  break;
             case GNSS_APPLY_DELAYS: job_delays(); break;
-            default:                job_sys();    break;
+            case GNSS_APPLY_SYS:    job_sys();    break;
+            default:                job_sig();    break;
         }
         return;                               /* no polls while a job talks to it */
     }
@@ -878,7 +1147,7 @@ void gnss_restart_begin(void)
     vTaskSuspendAll();
     s_jobs = GNSS_READ;
     (void)xTaskResumeAll();
-    s_boot_queued = false;                 /* then GE GC CD GNSS, by gnss_tick() */
+    s_boot_queued = false;                 /* then GE GC CD GNSS GSIG, by gnss_tick() */
     s_job = 0; s_step = 0; s_wait = W_NONE; s_ack = 0;
     ubxm_reset(&s_p);
     s_mvp.st = 0;
@@ -888,8 +1157,9 @@ void gnss_restart_begin(void)
     s_have_elev = false; s_have_cno = false; s_have_tp5 = false; s_have_sys = false;
     (void)xTaskResumeAll();
     s_sig_known = 0; s_sig_val = 0;
+    s_sg_known = 0; s_sg_val = 0;
     s_tp5_fresh = false; s_navx5_fresh = false; s_gnss_fresh = false; s_valget_fresh = false;
-    s_w_elev = false; s_w_cno = false; s_w_tp5 = false; s_w_sys = false;
+    s_w_elev = false; s_w_cno = false; s_w_tp5 = false; s_w_sys = false; s_w_sg = false;
     for (int i = 0; i < 3; i++) { s_miss[i] = 0; s_asked[i] = false; }
     gnss_uptime_forget();                  /* the reset is this firmware's own */
 }
@@ -940,6 +1210,7 @@ void gnss_report(void (*putln)(const char *))
     const uint32_t now = millis(), rf_ms = s_rf_ms, st_ms = s_st_ms;
     const bool monrf = s_rf_is_monrf, he = s_have_elev, hc = s_have_cno, ht = s_have_tp5, hs = s_have_sys;
     const int8_t el = s_rx_elev; const uint8_t cn = s_rx_cno, sy = s_rx_sys, spf = s_spoof, act = s_active, gen = s_gen;
+    const uint16_t sgk = s_sg_known, sgv = s_sg_val;
     xTaskResumeAll();
 
     char l[128], b[40], c[40];
@@ -1008,6 +1279,17 @@ void gnss_report(void (*putln)(const char *))
     snprintf(l, sizeof(l), "  systems (GNSS): %s", g_gnss_sys ? gnss_sys_text(g_gnss_sys, b) : "receiver's own");
     putln(l);
     if (hs) { snprintf(l, sizeof(l), "    the receiver now: %s", gnss_sys_text(sy, c)); putln(l); }
+    /* The signals (GSIG, build 75): the operator's, with every L1 signal in
+     * it; and of the keys a Gen9 answered for, those on and those off - the
+     * signals it has, which the tuner offers. */
+    char t[GNSS_SIG_TEXT];
+    put_list(putln, "  signals (GSIG): ",
+             g_gnss_sig ? gnss_sig_text((uint16_t)(g_gnss_sig | UBXM_SIG_L1), t) : "receiver's own", l);
+    if (sgk) {
+        put_list(putln, "    the receiver now: ", gnss_sig_text((uint16_t)(sgv & sgk), t), l);
+        if (sgk & ~sgv)
+            put_list(putln, "    also on the receiver, off: ", gnss_sig_text((uint16_t)(sgk & ~sgv), t), l);
+    }
 }
 
 #else  /* !GPSDO_UBX_CONFIG: no UBX on the wire, nothing to read or set */

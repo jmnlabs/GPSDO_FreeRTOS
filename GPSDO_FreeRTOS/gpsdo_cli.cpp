@@ -1,7 +1,7 @@
 /**
  * gpsdo_cli.cpp — vCliTask — Serial / Bluetooth command line interface
  *
- * Part of GPSDO v1.10.73rt
+ * Part of GPSDO v1.10.77rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -35,7 +35,7 @@
 #include "gpsdo_span.h"
 #include "gpsdo_holdmodel.h"
 #include "gpsdo_gnss.h"
-#include "gpsdo_ubx_mon_core.h"   /* UBXM_SYS_*, for GNSS */
+#include "gpsdo_ubx_mon_core.h"   /* UBXM_SYS_* / UBXM_SIG_*: GNSS, GSIG */
 #include <Arduino.h>
 #include <string.h>
 #include <stdlib.h>
@@ -142,7 +142,7 @@ static const char *const TEST_REFUSE_ALWAYS[] = { "ES", "EE", "EL", "CR" };
 static const char *const TEST_REFUSE_CAL[]    = { "C", "CT", "LC" };
 static const char *const TEST_REFUSE_SETTING[] = {
     "DV", "AV", "VS", "BL", "WU", "SPL", "LT", "TO", "TZ", "PO", "AO",
-    "SV", "SVT", "SVA", "HM", "GI", "GE", "GC", "CD", "GNSS",
+    "SV", "SVT", "SVA", "HM", "GI", "GE", "GC", "CD", "GNSS", "GSIG",
     "KR", "KQ", "KT", "KC", "KF" };
 #define TEST_N(a) (sizeof(a) / sizeof((a)[0]))
 
@@ -254,14 +254,14 @@ static bool cli_whole(const char *s, long *v, const char **rest)
     return true;
 }
 
-/* GE GC CD GNSS on a receiver that has taken no UBX since boot (build 72). */
+/* GE GC CD GNSS GSIG on a receiver that has taken no UBX since boot (build 72). */
 static void cli_ubx_note(void)
 {
     if (!g_ubx_ok)
         cli_putln("    (but this receiver has taken no UBX command since boot: nothing is sent to it)");
 }
 
-/* The receiver's report - GI, and GE GC CD GNSS without an argument: its
+/* The receiver's report - GI, and GE GC CD GNSS GSIG without an argument: its
  * integrity, identity and settings, then the survey-in and the last restart
  * (build 72). */
 static void cli_gnss_report(void)
@@ -473,7 +473,7 @@ static void print_help(void)
     cli_putln("  F           Flush frequency ring buffers");
     cli_putln("  C           start auto-Calibration (PWM centring)");
     cli_putln("  CT          Calibrate + auto-Tune PID for all algos");
-    cli_putln("  T [baud]    GPS tunnel on USB (300s; opt. GPS UART baud for u-center)");
+    cli_putln("  T [0|1|baud]  GPS tunnel on USB for u-center: 1 (or baud) opens, 0 closes");
     cli_putln("  SP <n>      Set PWM DAC directly (1-65535)");
     cli_putln("  DAC [PWM|DITH|EXT]  output path (no arg = report + Vctl check)");
     cli_putln("  DV [v]      volts at full code for 'commanded' (3.30 = PWM, 4.096 = AD5680)");
@@ -494,6 +494,7 @@ static void print_help(void)
     cli_putln("  GI [0|ANT JAM SPOOF|ALL]  GNSS integrity: report; faults that start a holdover");
     cli_putln("  GE [deg|OFF]  elevation mask; GC [dBHz|OFF] per-satellite C/N0 floor");
     cli_putln("  CD [ns [user_ns]|OFF]  antenna cable delay (moves the PPS); GNSS [GPS,GAL,..|OFF]");
+    cli_putln("  GSIG [L1|L1L2|L1L5|GPS L2C ..|OFF]  an F9's signals; each system keeps its L1");
     cli_putln("  GR [HOT|WARM|COLD]  restart the receiver and set it up again (loop holds over)");
     cli_putln("  LA <0-13>   Loop Algorithm select");
     cli_putln("              10=LTIC 3-stage, 11=LTIC-Lars, 12=multi-level accum");
@@ -667,7 +668,7 @@ static void cli_recall_apply(void)
     const uint8_t  xs = g_hm_xsrc;     const bool hp = g_hm_use_p, ha = g_hm_use_age;
     const uint16_t tau = g_hm_tau_min, mem = g_hm_mem_h;
     const bool     es = g_gnss_elev_set; const int8_t ev = g_gnss_elev;
-    const uint8_t  mc = g_gnss_mincno, sy = g_gnss_sys;
+    const uint8_t  mc = g_gnss_mincno, sy = g_gnss_sys; const uint16_t sg = g_gnss_sig;
     const bool     ts = g_tp_set; const int16_t tc = g_tp_cable_ns; const int32_t tu = g_tp_user_ns;
     persist_recall();
     /* In test mode (TEST, build 72) the code is the test's: the recall put
@@ -685,6 +686,7 @@ static void cli_recall_apply(void)
     if (es != g_gnss_elev_set || ev != g_gnss_elev || mc != g_gnss_mincno) j |= GNSS_APPLY_MASKS;
     if (ts != g_tp_set || tc != g_tp_cable_ns || tu != g_tp_user_ns)       j |= GNSS_APPLY_DELAYS;
     if (sy != g_gnss_sys)                                                  j |= GNSS_APPLY_SYS;
+    if (sg != g_gnss_sig)                                                  j |= GNSS_APPLY_SIG;
     if (j) gnss_request_apply(j);
 }
 
@@ -1239,32 +1241,54 @@ static void dispatch(char *line)
     }
 #endif
 
-    /* ---- tunnel mode ---- */
+    /* ---- tunnel mode ----
+     * T, T 1 or T <baud> open the GPS tunnel, T 0 closes it (build 75; up to
+     * build 74 it closed by itself after 300 s). The bridge always runs on
+     * USB (Serial); with Bluetooth the command line stays there, and takes
+     * T 0; without it, "T 0" typed into the tunnel closes it (gpsdo_gps.cpp,
+     * tunnel_pass()). The optional baud reopens the GPS UART at that rate for
+     * the bridge AND keeps it afterwards - needed when u-center reconfigures
+     * the receiver's port speed (the firmware must follow to keep parsing
+     * NMEA after the session). USB CDC itself has no real baud rate, so only
+     * the GPS side matters. */
     if (cli_ieq(verb, "T")) {
-        /* Optional baud: "T 115200" reopens the GPS UART at that rate for the
-         * bridge AND keeps it afterwards — needed when u-center reconfigures
-         * the receiver's port speed (the firmware must follow to keep parsing
-         * NMEA after the session). USB CDC itself has no real baud rate, so
-         * only the GPS side matters. Bridge always runs on USB (Serial); with
-         * Bluetooth enabled, CLI and telemetry stay on BT undisturbed. */
         extern volatile uint32_t g_tunnel_baud;
-        g_tunnel_baud = 0;
-        if (arg != NULL) {
+        const bool open = (xEventGroupGetBits(xSysEvents) & EVT_TUNNEL_MODE) != 0;
+        if (arg != NULL && cli_ieq(arg, "0")) {
+            if (!open) { cli_putln("T: the GPS tunnel is not open"); return; }
+            xEventGroupClearBits(xSysEvents, EVT_TUNNEL_MODE);   /* the GPS task closes it */
+#if defined(GPSDO_BLUETOOTH_PARALLEL)
+            g_tee.lend_a(false);
+#endif
+            cli_putln("T: closing the GPS tunnel");
+            return;
+        }
+        if (open) { cli_putln("T: the GPS tunnel is open already - T 0 closes it"); return; }
+        uint32_t baud = 0;
+        if (arg != NULL && !cli_ieq(arg, "1")) {
             long b = atol(arg);
-            if (b >= 4800 && b <= 921600) {
-                g_tunnel_baud = (uint32_t)b;
-                cli_puts("Tunnel GPS baud: "); cli_putint((int)b); cli_putln("");
-            } else {
-                cli_putln("T: baud 4800..921600 (or no arg = keep current)");
+            if (b < 4800 || b > 921600) {
+                cli_reject("T [0|1|baud] - 1 or a baud of 4800..921600 opens the GPS tunnel, 0 closes it");
                 return;
             }
+            baud = (uint32_t)b;
         }
         if (gnss_restart_busy()) {
             cli_putln("T: not while the receiver restarts (GR) - try again when it is done");
             return;
         }
-        xEventGroupSetBits(xSysEvents, EVT_TUNNEL_MODE);
+        g_tunnel_baud = baud;
+        if (baud) { cli_puts("Tunnel GPS baud: "); cli_putint((int)baud); cli_putln(""); }
         cli_putln("Switching to GPS tunnel mode (bridge on USB)");
+#if defined(GPSDO_BLUETOOTH) || defined(GPSDO_BLUETOOTH_PARALLEL)
+        cli_putln("  open until T 0 - here, or typed into the tunnel after a second's pause");
+#else
+        cli_putln("  open until T 0, typed into the tunnel after a second's pause");
+#endif
+#if defined(GPSDO_BLUETOOTH_PARALLEL)
+        g_tee.lend_a(true);            /* USB is the tunnel's; the console stays on Bluetooth */
+#endif
+        xEventGroupSetBits(xSysEvents, EVT_TUNNEL_MODE);
         return;
     }
 
@@ -2402,9 +2426,11 @@ static void dispatch(char *line)
 
     /* ---- GR [HOT|WARM|COLD] - restart the receiver (build 72) ----
      * A controlled software reset (UBX-CFG-RST), and the receiver set up again
-     * by the GPS task: as at boot, then GE GC CD GNSS, then a new survey-in
-     * with SVT / SVA (gpsdo_gps.cpp, gps_restart_run()). The loop holds over
-     * from here until the receiver is back. */
+     * by the GPS task: as at boot, then GE GC CD GNSS GSIG, then a new survey-in
+     * with SVT / SVA (gpsdo_gps.cpp, gps_restart_run()) - unless it has kept
+     * Time Mode through the reset, as a ZED-F9T does, and SVT / SVA have not
+     * changed since its survey (build 74). The loop holds over from here
+     * until the receiver is back. */
     if (cli_ieq(verb, "GR")) {
         uint8_t st = GNSS_START_HOT;
         if (arg != NULL) {
@@ -2429,10 +2455,14 @@ static void dispatch(char *line)
         cli_puts(st == GNSS_START_COLD ? "cold" : st == GNSS_START_WARM ? "warm" : "hot");
         cli_putln(" start - the loop holds over until it is back");
 #ifdef GPSDO_GPS_TIMING
-        cli_putln(g_svin_enabled ? "    then: set up as at boot, GE GC CD GNSS sent again, a new survey-in"
-                                 : "    then: set up as at boot, GE GC CD GNSS sent again (SV 0: no survey-in)");
+        if (g_svin_enabled) {
+            cli_putln("    then: set up as at boot, GE GC CD GNSS GSIG sent again, a new survey-in");
+            cli_putln("          (not on one that kept Time Mode, unless SVT / SVA have changed)");
+        } else {
+            cli_putln("    then: set up as at boot, GE GC CD GNSS GSIG sent again (SV 0: no survey-in)");
+        }
 #else
-        cli_putln("    then: set up as at boot, GE GC CD GNSS sent again");
+        cli_putln("    then: set up as at boot, GE GC CD GNSS GSIG sent again");
 #endif
         if (!g_ubx_ok)
             cli_putln("    (it has taken no UBX command since boot: it is set up again, not reset)");
@@ -2640,6 +2670,42 @@ static void dispatch(char *line)
         return;
     }
 
+    /* GSIG - the signals of an F9 (build 75): L1, a second band beside it,
+     * or signal by signal; each system's L1 signal is always kept. The names
+     * are gnss_sig_parse()'s, the report's lists among them. */
+    if (cli_ieq(verb, "GSIG")) {
+        if (arg == NULL) { cli_gnss_report(); return; }
+        uint16_t m = 0;
+        if (!cli_ieq(arg, "OFF")) {
+            if (!gnss_sig_parse(arg, &m)) {
+                cli_reject("GSIG L1 | L1L2 | L1L5 | signals: GPS L2C, GAL E5B ... or GPS_L2C | OFF");
+                cli_putln("  GPS L1CA L2C L5, GAL E1 E5A E5B, GLO L1 L2, BDS B1 B2 B2A,");
+                cli_putln("  QZSS L1CA L1S L2C L5, SBAS L1CA - each system keeps its L1 signal;");
+                cli_putln("  SBAS L1CA and QZSS L1S stay as the receiver has them unless named");
+                /* what reached the board, a byte outside plain ASCII as \xNN:
+                 * a quote copied from a mail shows (build 76) */
+                cli_puts("  received: \"");
+                for (const char *q = arg; *q; q++) {
+                    char e[5];
+                    const uint8_t c = (uint8_t)*q;
+                    if (c >= 0x20u && c < 0x7Fu) { e[0] = (char)c; e[1] = '\0'; }
+                    else snprintf(e, sizeof(e), "\\x%02X", (unsigned)c);
+                    cli_puts(e);
+                }
+                cli_putln("\"");
+                return;
+            }
+            m |= UBXM_SIG_L1;
+        }
+        g_gnss_sig = m;
+        cli_putln(m ? "GSIG: sending the signals to the receiver (each system keeps its L1)"
+                    : "GSIG: back to the receiver's own signals");
+        cli_ubx_note();
+        gnss_request_apply(GNSS_APPLY_SIG);
+        cli_autosaved(SET_GNSS, "GNSS");
+        return;
+    }
+
     if (cli_ieq(verb, "ES")) {
         if (arg == NULL) {
             cli_putln("Saving settings (full)...");
@@ -2696,7 +2762,7 @@ static void dispatch(char *line)
             settings_save_partial(SET_HM);
             cli_putln("Done.");
         } else if (cli_ieq(arg, "GNSS")) {
-            cli_putln("Saving GNSS settings (GI GE GC CD GNSS)...");
+            cli_putln("Saving GNSS settings (GI GE GC CD GNSS GSIG SVT SVA)...");
             settings_save_partial(SET_GNSS);
             cli_putln("Done.");
         } else {
@@ -3596,6 +3662,19 @@ void vCliTask(void *pvParameters)
 
     for (;;)
     {
+#if !defined(GPSDO_BLUETOOTH) && !defined(GPSDO_BLUETOOTH_PARALLEL)
+        /* The command line is on USB, and the GPS tunnel (T) has USB while it
+         * is open (build 75): not a byte is read from it then - u-center's
+         * stream is the receiver's, and a CR in it would run what came before
+         * it as a command. "T 0" typed into the tunnel closes it. With
+         * Bluetooth there is nothing to stand back from: the command line is
+         * on Serial2, or the tee has lent USB to the tunnel. */
+        if (xEventGroupGetBits(xSysEvents) & EVT_TUNNEL_MODE) {
+            pos = 0;
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+#endif
         if (CLI_SERIAL.available() > 0) {
             char c = (char)CLI_SERIAL.read();
             /* Line-based input only: RP/RR pause and resume the telemetry. A

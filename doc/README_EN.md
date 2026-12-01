@@ -1,4 +1,4 @@
-# GPSDO v1.10.73rt
+# GPSDO v1.10.77rt
 
 **English** | [Polski](README_PL.md) | [Español](README_ES.md)
 
@@ -287,7 +287,7 @@ matter.
 
 ```
  ┌──────────────────────────────────────────────────┐
- │ GPSDO v1.10.73rt                LMT 14:32:45 Mon │   header: version + local time
+ │ GPSDO v1.10.77rt                LMT 14:32:45 Mon │   header: version + local time
  │                                                  │
  │          1 0 0 0 0 0 0 0 . 0 0 0 0  H z          │   frequency, large font
  │                                                  │
@@ -689,7 +689,7 @@ manual's cheat sheet (Appendix E).
 | `F` | Flush frequency ring buffers (restart averaging) |
 | `C` | Start auto-calibration (PWM centring only) |
 | `CT` | Calibrate + auto-tune: measure K, derive PID for algos 3-9 **and both LTIC loops (10 and 11)**; auto-saves the PID group on success |
-| `T [baud]` | GPS tunnel on USB for u-center — clean bidirectional NMEA/UBX (telemetry moves to Bluetooth if present, else muted); optional GPS-UART baud, kept after exit; exits after 300 s |
+| `T [0\|1\|baud]` | GPS tunnel on USB for u-center — clean bidirectional NMEA/UBX (telemetry stays on Bluetooth with `GPSDO_BLUETOOTH`, else muted); optional GPS-UART baud, kept after exit; open until `T 0` — over Bluetooth, or typed into the tunnel after a second's pause (build 75; until then it exited after 300 s) |
 | `SP <n>` | Set PWM DAC directly (1–65535), bypasses algorithm |
 | `DAC [PWM\|DITH\|EXT]` | Control-voltage output: path, 24/16-bit/exact code, measured Vctl, step size in µHz and df/f (needs `CT` for the Hz figures); with an argument, the path the firmware writes (`ES ALGO` keeps it) |
 | `SPAN [CLR FULL\|REDUCED]` | EFC span jumper on PB14 (`GPSDO_SPAN_SENSE`): the position it is in and the `CT` calibration each position carries (K and null) — one per span, switched and remapped when the jumper moves; `CLR` forgets one |
@@ -719,7 +719,8 @@ manual's cheat sheet (Appendix E).
 | `GE [deg\|OFF]` / `GC [dBHz\|OFF]` | Elevation mask / per-satellite C/N0 floor on the receiver |
 | `CD [ns [user_ns]\|OFF]` | Antenna cable delay and user delay (move the PPS) |
 | `GNSS [list\|OFF]` | Constellations: any of `GPS GAL GLO BDS QZSS SBAS` (GPS always kept; not on a LEA-6T) |
-| `GR [HOT\|WARM\|COLD]` | Restart the receiver (UBX-CFG-RST) and set it up again: as at boot, then `GE GC CD GNSS`, then a new survey-in; the loop holds over meanwhile. Done by itself, without the reset, when the receiver has lost its settings (build 72) |
+| `GSIG [L1\|L1L2\|L1L5\|list\|OFF]` | An F9's signals (build 75): each system's L1 signal always, the L2 or L5 band beside it, or signals by name (`GPS L2C, GAL E5B`); only the keys the receiver has are written; not on a LEA-6T or M8T |
+| `GR [HOT\|WARM\|COLD]` | Restart the receiver (UBX-CFG-RST) and set it up again: as at boot, then `GE GC CD GNSS GSIG`, then a new survey-in — not on one that kept Time Mode, unless `SVT` / `SVA` have changed; the loop holds over meanwhile. Done by itself, without the reset, when the receiver has lost its settings (build 72) |
 
 The settings are auto-saved (`ES HM`, `ES GNSS`). Nothing is written to the
 receiver unless set.
@@ -1161,15 +1162,19 @@ save to flash if you want a single-constellation timing solution.)
 
 **ZED-F9T (Gen9)** is supported as well. The F9 generation replaced the legacy
 configuration messages (deprecated as of firmware TIM 2.24) with a
-configuration-key interface, and reports survey-in via `NAV-SVIN` (0x01 0x3B)
-rather than `TIM-SVIN`. Support is wired in as a third path:
-`ubx_start_survey_in()` also sends a `CFG-VALSET` (0x06 0x8A) frame setting
-`CFG-TMODE-MODE` / `CFG-TMODE-SVIN_MIN_DUR` / `CFG-TMODE-SVIN_ACC_LIMIT` (the
-last converted from mm to the F9T's 0.1 mm unit), and the survey-in monitor
-falls back to `NAV-SVIN` when `TIM-SVIN` does not answer. This path was tested
-on real hardware by EEVblog user **danieljw**. The legacy `CFG-NAV5`
-stationary-mode frame may be NAKed by an F9T; that is harmless (the survey-in
-path is independent).
+configuration-key interface, and reports survey-in via `NAV-SVIN` (0x01 0x3B);
+firmware TIM 2.01 answers `TIM-SVIN` as well. Support is wired in as a third
+path: `ubx_start_survey_in()` also sends a `CFG-VALSET` (0x06 0x8A) frame
+setting `CFG-TMODE-MODE` / `CFG-TMODE-SVIN_MIN_DUR` / `CFG-TMODE-SVIN_ACC_LIMIT`
+(the last converted from mm to the F9T's 0.1 mm unit), and the survey-in monitor
+asks an F9 for `NAV-SVIN`, then for `TIM-SVIN` only when that has not answered
+within 1.5 s (an F9 sends it with its next navigation solution; up to build 74
+the firmware waited half a second). Since build 75 `NAV-SVIN` is read where
+u-blox puts its fields; up to build 74 they were read 4 bytes off, and a survey
+ended at the first answer that came in time. This path was tested on real
+hardware by EEVblog user **danieljw**. The legacy `CFG-NAV5` stationary-mode
+frame may be NAKed by an F9T; that is harmless (the survey-in path is
+independent).
 
 
 At every power-up the receiver runs a **survey-in**: it averages the
@@ -1217,7 +1222,10 @@ every boot, and `OFF` restores what the receiver had. A receiver that took no
 UBX command at boot (a clone, or no answer to the baud probe) is sent nothing
 at all. `GI` also names the receiver (`MON-VER`: model, firmware, protocol), and
 `GR` restarts it — a controlled software reset — and sets it up again as at
-boot, the loop holding over meanwhile. Details in the manual, Part 4.8.
+boot, the loop holding over meanwhile. Build 75 adds an F9's signals (`GSIG`):
+each system's L1 signal always, and its L2 or L5 band's beside it, or signal by
+signal — written through `CFG-VALSET`, only the keys the receiver has, and
+nothing when nothing differs. Details in the manual, Part 4.8.
 
 ---
 
@@ -1619,17 +1627,19 @@ ones that only look free — is in the manual's Appendix F.
 
 ## Roadmap
 
-### Status: feature freeze (v1.10)
+### Status: mature (v1.10)
 
 The firmware is considered mature. On the author's boards, once settled,
 algorithm 13 keeps the filtered phase within 1.3–1.7 ns rms of the GPS pulse,
 and what is left — the receiver's own wander, the phase detector's noise, the
 oscillator — is set by the hardware, not by the control law. From v1.10 on, a
 release fixes bugs (each with a test that reproduces it), tunes defaults against
-measurements and keeps the documentation true. A new algorithm or feature comes
-only when a measurement shows a limit that the firmware itself sets. The main
-open work is long runs that judge the holdover model (`HM`) on more boards: it
-needs data, not code.
+measurements and keeps the documentation true. Justified features are still
+added where possible — the F9's signals (`GSIG`) and the real satellite count in
+builds 75-76 came from a user's tests — but a new control algorithm comes only
+when a measurement shows a limit that the firmware itself sets. The main open
+work is long runs that judge the holdover model (`HM`) on more boards: it needs
+data, not code.
 
 **The external SPI DAC, once planned here, is done** — see External SPI DAC
 above. The AD5680 gives 18 bits on its own reference, an ADR4540 at 4.096 V:

@@ -1,7 +1,7 @@
 /**
  * GPSDO_FreeRTOS.ino — Main entry point: hardware init, FreeRTOS start
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa

@@ -6,7 +6,7 @@
 
 📖 [Strona projektu](../README.md) · [README](README_PL.md) · [Lista zmian](CHANGELOG_PL.md) · [Tuner](README_TUNER_PL.md)
 
-**Firmware:** GPSDO v1.10.73rt, autor jmnlabs (na podstawie oryginalnego GPSDO
+**Firmware:** GPSDO v1.10.77rt, autor jmnlabs (na podstawie oryginalnego GPSDO
 André Balsy, pętli PI Larsa Waleniusa, akumulatora wielopoziomowego Alana
 Cashina oraz autorskiego filtru Kalmana)
 **Płytka:** WeAct BlackPill STM32F411CE · **OCXO:** 10 MHz (np. Vectron C4550)
@@ -481,7 +481,7 @@ sprzętu), a pod nią — znaczenie każdego wiersza:
 
 ```
 ================================================
-GPSDO v1.10.73rt compiled 2026-11-22 10:59:23  build 73
+GPSDO v1.10.77rt compiled 2026-12-01 10:59:23  build 77
 image CRC32 6BF4FFFE  (346712 bytes of flash)
 FreeRTOS port by J. M. Niewinski  with Claude, GLM-5.3 Max & Qwen3.8-Max AI
 https://github.com/jmnlabs/GPSDO_FreeRTOS
@@ -507,8 +507,9 @@ GPS: disabling noisy NMEA at 38400 baud
 GPS: 4/4 NMEA sentences disabled
 GPS: sending UBX config at 38400 baud
 UBX: CFG-NAV5 ACK
-LEA-T: receiver at boot: survey valid=1 active=0 dur=1220s acc=4997mm, no fix status
-LEA-T: already in Time Mode from an earlier survey (1220s, 4m) - not restarting it
+GPS: receiver LEA-M8T-0, firmware TIM 1.10 - u-blox M8, a timing receiver
+LEA-M8T: receiver at boot: survey valid=1 active=0 dur=1220s acc=4997mm, fix time-only
+LEA-M8T: already in Time Mode from an earlier survey (1220s, 4m) - not restarting it
 Hardware configured, creating RTOS objects...
 Timers started
 Starting FreeRTOS scheduler
@@ -540,12 +541,12 @@ Następnie rozpoczyna się raport 1 Hz (Część 6). Co oznacza każdy wiersz:
 | `GPS init: probing baud rate...` / `GPS: NMEA traffic at …` / `GPS detected at …` | odbiornik został znaleziony i wykryto jego prędkość transmisji: firmware nasłuchuje kolejno na 38400, 9600, 19200, 57600 i 115200 (`NMEA traffic`, albo `UBX traffic` od odbiornika, który wysyła tylko UBX), a jeśli nic nie usłyszy, pyta na każdej z nich (`GPS detected at …`). Prędkość liczy się tylko z całym zdaniem albo całą ramką UBX o zgodnej sumie kontrolnej: do builda 72 zapytanie brało za odpowiedź dowolny bajt, a odbiornik nadający z inną prędkością też daje bajty. Potem odbiornik przechodzi na 38400 (`GPS: now at 38400 baud`); taki, który odmówi, zostaje przy swojej prędkości (`GPS: baud switch failed, reverting`) |
 | `GPS: no response to baud probe, defaulting to 9600` | **żaden odbiornik nie odpowiedział** — zanim zrobisz cokolwiek innego, sprawdź połączenia z modułem GPS |
 | `GPS: disabling noisy NMEA…` / `GPS: sending UBX config…` / `UBX: CFG-NAV5 ACK` | zdania NMEA, których firmware nie używa, zostają wyłączone, a odbiornik dostaje stacjonarny model dynamiki (CFG-NAV5); warianty `NAK`/`no response` nie są groźne — odbiornik po prostu zachowuje bieżącą konfigurację |
-| `LEA-T: accepted CFG-TMODE2` | odbiornik czasowy (klasy LEA-M8T) został skonfigurowany do survey-in / Time Mode — pojawia się tylko z `GPSDO_GPS_TIMING` i odbiornikiem czasowym |
-| `GPS: receiver LEA-M8T-0, firmware TIM 1.10 - u-blox M8, a timing receiver` | czym odbiornik jest według siebie (`MON-VER`, build 72), zapytany przed survey-in: model, firmware, generacja i to, czy przyjmuje survey-in — od tego zależy, czy w ogóle go dostanie i w jakiej wiadomości (4.8). `GPS: no MON-VER answer - the receiver's generation is not known`, jeśli nie odpowiedział: survey-in idzie wtedy jak dotąd |
-| `LEA-T: receiver at boot: …` | co odbiornik czasowy zgłosił, zanim firmware zdecydował o survey-in (build 72): stan survey-in (`valid`, `active`, czas trwania, dokładność) i rodzaj fixa albo `no survey status` / `no fix status`, jeśli nie odpowiedział. Nigdy jego pozycja |
-| `LEA-T: already in Time Mode … - not restarting it` | odbiornik zachował wyznaczoną pozycję mimo resetu (`valid=1` albo fix `time-only`), więc nowy survey-in nie jest uruchamiany. `LEA-T: starting survey-in (Time Mode)` w tym miejscu oznacza, że jest potrzebny: po zaniku zasilania albo gdy odbiornik zrestartował się razem z płytką |
-| `LEA-T: not a timing receiver - no survey-in is sent to it; navigation mode` | odbiornik nawigacyjny — jego firmware nie jest czasowy albo jest to u-blox 6, który odrzucił Time Mode i nie zgłasza survey-in: nie dostaje polecenia survey-in i nic nie jest monitorowane (build 72) |
-| `LEA-T: survey-in limits 300 s, 5000 mm` | limity, z którymi rozpoczyna się nowy survey-in (build 72): `SVT` i `SVA` albo wartości z kompilacji |
+| `LEA-M8T: accepted CFG-TMODE2` | odbiornik czasowy (klasy LEA-M8T) został skonfigurowany do survey-in / Time Mode — pojawia się tylko z `GPSDO_GPS_TIMING` i odbiornikiem czasowym |
+| `GPS: receiver LEA-M8T-0, firmware TIM 1.10 - u-blox M8, a timing receiver` | czym odbiornik jest według siebie (`MON-VER`, build 72), zapytany przed survey-in: model, firmware, generacja i to, czy przyjmuje survey-in — od tego zależy, czy w ogóle go dostanie i w jakiej wiadomości (4.8). `GPS: no MON-VER answer - the receiver's generation is not known`, jeśli nie odpowiedział: survey-in idzie wtedy jak dotąd. Od builda 74 wiersze o jego survey-in i Time Mode zaczynają się od nazwy, którą tu podaje, bez numeru wariantu — `LEA-M8T:`, `ZED-F9T:` — albo od generacji, gdy modelu nie podaje (`u-blox 6:` w LEA-6T i NEO-6), a od `GPS:`, gdy nie powiedział, czym jest; do builda 73 wszystkie zaczynały się od `LEA-T:` |
+| `LEA-M8T: receiver at boot: …` | co odbiornik czasowy zgłosił, zanim firmware zdecydował o survey-in (build 72): stan survey-in (`valid`, `active`, czas trwania, dokładność) i rodzaj fixa albo `no survey status` / `no fix status`, jeśli nie odpowiedział — do builda 74 fix był zawsze `no fix status`: NAV-STATUS przychodzi z następnym rozwiązaniem nawigacyjnym odbiornika, do sekundy po zapytaniu, a firmware przestawał słuchać po pół sekundy. Nigdy jego pozycja |
+| `LEA-M8T: already in Time Mode … - not restarting it` | odbiornik zachował wyznaczoną pozycję mimo resetu (`valid=1` albo fix `time-only`), więc nowy survey-in nie jest uruchamiany. `LEA-M8T: starting survey-in (Time Mode)` w tym miejscu oznacza, że jest potrzebny: po zaniku zasilania albo gdy odbiornik zrestartował się razem z płytką |
+| `NEO-M8N: not a timing receiver - no survey-in is sent to it; navigation mode` | odbiornik nawigacyjny — jego firmware nie jest czasowy albo jest to u-blox 6, który odrzucił Time Mode i nie zgłasza survey-in: nie dostaje polecenia survey-in i nic nie jest monitorowane (build 72) |
+| `LEA-M8T: survey-in limits 300 s, 5000 mm` | limity, z którymi rozpoczyna się nowy survey-in (build 72): `SVT` i `SVA` albo wartości z kompilacji |
 | `GNSS restart: …` | restart odbiornika (`GR`, build 72) krok po kroku, zakończony linią `done in N s`; w tym czasie pętla jest w holdoverze (`GNSS receiver restart — auto-holdover engaged`) |
 | `Hardware configured… / Timers started / Starting FreeRTOS scheduler` | wewnętrzna inicjalizacja; wszystkie trzy wiersze powinny pojawiać się zawsze |
 | `HW: <czujnik> OK (I2C …)` / `HW: <czujnik> not found` | przeszukanie magistrali I2C: każdy czujnik zgłasza obecność albo jej brak. Brak czujnika nie jest błędem krytycznym — urządzenie działa bez niego, tylko odpowiednie pole w raportach pozostaje puste |
@@ -562,7 +563,7 @@ Komunikaty pojawiające się **później**, w trakcie pracy, i ich znaczenie:
 | `picDIV: armed (output stopped, waiting for 1PPS sync)` | dzielnik został uzbrojony; przerwa 1–1,2 s w jego sygnale wyjściowym jest normalna, zanim zsynchronizuje się z kolejnym zboczem PPS |
 | `picDIV: no GPS fix or no 1PPS - arming deferred until both are back` | o uzbrojenie poproszono bez fixa albo bez impulsu w ciągu ostatnich 1,5 s (build 68): żądanie czeka i zostanie wykonane, gdy oba warunki wrócą |
 | `GPS 1PPS lost — auto-holdover engaged` / `GPS fix lost — auto-holdover engaged` | zniknęło odniesienie — przez 10 s nie było impulsu albo utracono fix — i pętla sama się zamroziła, przechodząc w holdover, czyli tryb podtrzymania (A.5); `GPS fix recovered — auto-holdover disengaged` pojawia się, gdy fix wróci, a impulsy będą nieprzerwane przez 10 s. W trybie `MH` wiersz kończy się zamiast tego słowami `manual holdover kept`, a holdover pozostaje pod Twoją kontrolą (build 68). `GNSS integrity fault — auto-holdover engaged` i `GNSS integrity fault gone — auto-holdover disengaged` działają tak samo dla usterki odbiornika wybranej poleceniem `GI` (build 72, 4.8) |
-| `LEA-T: … survey … %` / `s) — continuing anyway` | podgląd postępu survey-in; „continuing anyway” oznacza, że survey-in osiągnął limit czasu, nie osiągnąwszy docelowej dokładności — zwykle z powodu przesłoniętego nieba |
+| `LEA-M8T: … survey … %` / `s) — continuing anyway` | podgląd postępu survey-in; „continuing anyway” oznacza, że survey-in osiągnął limit czasu, nie osiągnąwszy docelowej dokładności — zwykle z powodu przesłoniętego nieba |
 | `!!! FreeRTOS …` (configASSERT / STACK OVERFLOW / MALLOC FAILED) | wykryto błąd firmware'u, z nazwą pliku i numerem wiersza albo nazwą zadania — jednocześnie szybko miga niebieska dioda LED. Zanotuj jedno i drugie i zresetuj urządzenie — po `configASSERT` przyciskiem reset albo wyłączając zasilanie, bo konsola już nie odpowiada; po pozostałych dwóch może jeszcze zadziałać `RB` (E.2) |
 
 Nowe urządzenie przy pierwszym starcie samo zleca kalibrację — możesz zobaczyć
@@ -615,13 +616,13 @@ i startu dłuższego o ok. 15 s, zanim upłyną limity czasu; nie ma survey-in a
 pozycji przenosi się na fazę — luźne domyślne limity algorytmu 12 pochłaniają
 właśnie to. Znana przypadłość klonów: po nieudanej próbie konfiguracji niektóre
 moduły przestają wysyłać dane, a wyświetlacz pozostaje na „acquiring” — pomaga
-wejście w tunel u-center (`T` z prędkością modułu, np. `T 9600`) i po prostu
-odczekanie, aż upłynie limit czasu; ponowne wykrywanie, które następuje potem,
-przywraca normalną pracę. Wszystko to załatwia jeden przełącznik w firmware:
-zdefiniuj **`GPSDO_FAKE_UBLOX`** w `gpsdo_config.h`, a firmware wykryje tylko
-prędkość transmisji i nic więcej nie wyśle — jeden przełącznik, niezależnie od
-innych włączonych opcji GPS. Nie zostało to jeszcze sprawdzone na sprzęcie
-(autor nie ma modułu-klonu); relacje z praktyki mile widziane.
+wejście w tunel u-center (`T` z prędkością modułu, np. `T 9600`) i zamknięcie go
+z powrotem przez `T 0`; ponowne wykrywanie, które następuje potem, przywraca
+normalną pracę. Wszystko to załatwia jeden przełącznik w firmware: zdefiniuj
+**`GPSDO_FAKE_UBLOX`** w `gpsdo_config.h`, a firmware wykryje tylko prędkość
+transmisji i nic więcej nie wyśle — jeden przełącznik, niezależnie od innych
+włączonych opcji GPS. Nie zostało to jeszcze sprawdzone na sprzęcie (autor nie
+ma modułu-klonu); relacje z praktyki mile widziane.
 
 ### 3.3 Kalibracja — najpierw `CT`, potem `LC`. Kolejność ma znaczenie.
 
@@ -1515,6 +1516,25 @@ może z tego powodu zrestartować śledzenie satelitów, a survey-in może rozpo
 się od nowa, dlatego systemy, które odbiornik już obsługuje, nie są wysyłane
 ponownie. `GNSS OFF` przywraca to, co odbiornik miał.
 
+**Sygnały (build 75).** F9 śledzi każdy system w dwóch pasmach — L1 i L2
+w ZED-F9T-00B, L1 i L5 w odbiorniku L1/L5, takim jak ZED-F9T-10B — a `GSIG`
+wybiera sygnały pojedynczo. `GSIG L1` zostawia sam sygnał L1 każdego systemu;
+`GSIG L1L2` dodaje pasmo L2: L2C GPS i QZSS, E5b Galileo, B2I BeiDou, L2OF
+GLONASS; `GSIG L1L5` pasmo L5: L5 GPS i QZSS, E5a Galileo, B2a BeiDou. Sygnały
+można też podać tak, jak wypisuje je `GI` — `GSIG GPS L2C, GAL E5B, QZSS L1S`
+albo `GSIG GPS_L2C,GAL_E5B` — i dodać do pasma: `GSIG L1L2 QZSS L1S`. Sygnał L1
+każdego systemu (L1C/A GPS i QZSS, E1 Galileo, B1I BeiDou, L1OF GLONASS) zostaje
+zawsze: pasmo nigdy nie jest włączane bez niego. L1C/A SBAS i L1S QZSS, które
+wspomagają pozostałe, są wysyłane tylko wtedy, gdy się je wymieni, a poza tym
+zostają takie, jak ma je odbiornik — odbiornik czasowy ma SBAS fabrycznie
+wyłączony. Firmware czyta, które z tych kluczy ma odbiornik, pasmo po paśmie,
+i zapisuje tylko te; `GI` pokazuje, co odbiornik śledzi, a pod tym, co ma, ale
+nie śledzi. Każda zmiana sygnału resetuje podsystem GNSS odbiornika — śledzenie
+zaczyna się od nowa, a survey-in może też — dlatego nic nie jest wysyłane, gdy
+nic się nie różni. B1C BeiDou i L5 NavIC, których `GSIG` nie nazywa, zostają
+takie, jakie ma je odbiornik; u-blox 6, 7 i 8 nie mają kluczy sygnałów i nie
+dostają żadnego. `GSIG OFF` oddaje odbiornikowi to, co miał.
+
 Nic nie jest zapisywane do odbiornika, jeśli tego nie ustawisz: gdy żadne z tych
 ustawień nie zostało zmienione, odbiornik zachowuje dokładnie swoją
 dotychczasową konfigurację. To, co ustawisz, trafia do pamięci RAM odbiornika
@@ -1552,11 +1572,12 @@ czas, od 10 s do doby (`GPSDO_SVIN_MIN_SECS` z kompilacji, 300 s), i dokładnoś
 gdy spełnione są oba; `DEF` przywraca wartość z kompilacji. Trwający survey-in
 zachowuje limity, z którymi go rozpoczęto, i tak samo robi pilnujący go monitor
 firmware'u: nowe trafiają do odbiornika z następnym survey-in — przy `GR` albo
-przy starcie po zaniku zasilania odbiornika. Bez argumentu `SV`, `SVT` i `SVA`
-podają stan survey-in: włączony czy nie, limity i to, czy pochodzą z kompilacji,
-oraz jego etap (`now: surveying, 123 s, 7.210 m`,
-`now: Time Mode (time-only fix)`). Zapisują się razem z grupą odbiornika
-(`ES GNSS`, zapis samoczynny).
+przy starcie po zaniku zasilania odbiornika. `GR` rozpoczyna go także na
+odbiorniku, który zachował Time Mode przez reset, o ile `SVT` lub `SVA` zmieniły
+się od jego survey-in (build 74). Bez argumentu `SV`, `SVT` i `SVA` podają stan
+survey-in: włączony czy nie, limity i to, czy pochodzą z kompilacji, oraz jego
+etap (`now: surveying, 123 s, 7.210 m`, `now: Time Mode (time-only fix)`).
+Zapisują się razem z grupą odbiornika (`ES GNSS`, zapis samoczynny).
 
 Dłuższy survey-in daje dokładniejszą stałą pozycję, ale ma swoją cenę: do jego
 końca odbiornik pracuje w trybie nawigacyjnym, jego PPS jest bardziej
@@ -1574,14 +1595,25 @@ prędkość transmisji, ogranicza NMEA, ustawia tryb stacjonarny, 38400, TIM-TP 
 potem odczytuje odbiornik i zapisuje z powrotem `GE` `GC` `CD` `GNSS`, pyta
 o integralność, a na końcu rozpoczyna nowy survey-in (przy `SV 1`) z limitami
 `SVT` i `SVA` z tej chwili: po systemach, bo ich zmiana może zrestartować
-śledzenie satelitów. Pętla przechodzi w holdover od chwili wpisania `GR`
-(`GNSS receiver restart — auto-holdover engaged`) do ponownego skonfigurowania
-odbiornika i wraca jak po utracie fixa, po 10 s czystej referencji. Konsola
-podaje każdy krok i kończy się linią `GNSS restart: done in 9 s`; średnie
-częstotliwości zaczynają się od nowa. `GR` jest odrzucane w czasie kalibracji
-i przy otwartym tunelu GPS. Odbiornik, który od startu nie przyjął żadnego
-polecenia UBX, jest konfigurowany od nowa bez resetu — co pozwala też znaleźć
-taki, który przy starcie nie odpowiedział.
+śledzenie satelitów. O tym, czy jest potrzebny, decyduje to, co odbiornik mówi
+po resecie (build 74): LEA-6T i LEA-M8T tracą Time Mode, który ten firmware
+ustawił w ich RAM, i dostają survey-in; odbiornik, który zachowuje Time Mode
+przez reset — tak robi ZED-F9T, a także każdy odbiornik z Time Mode zapisanym we
+własnej pamięci — zgłasza fix time-only i go zachowuje
+(`ZED-F9T: already in Time Mode (time-only fix) - not restarting it`), chyba że
+`SVT` lub `SVA` zmieniły się od jego survey-in: wtedy dostaje survey-in z nowymi
+limitami, a F9 jest najpierw wyprowadzany z Time Mode, a nowe survey-in jest
+śledzone, gdy odbiornik pokaże je w toku: jego pierwsze odpowiedzi mogą jeszcze
+nieść flagi zakończonego (build 75). Do builda 74 sprawdzenie patrzyło też na
+flagi zadania GPS, wciąż w stanie sprzed resetu, i brało odbiornik nawigujący po
+nim za odbiornik w Time Mode. Pętla przechodzi w holdover od chwili wpisania
+`GR` (`GNSS receiver restart — auto-holdover engaged`) do ponownego
+skonfigurowania odbiornika i wraca jak po utracie fixa, po 10 s czystej
+referencji. Konsola podaje każdy krok i kończy się linią
+`GNSS restart: done in 9 s`; średnie częstotliwości zaczynają się od nowa. `GR`
+jest odrzucane w czasie kalibracji i przy otwartym tunelu GPS. Odbiornik, który
+od startu nie przyjął żadnego polecenia UBX, jest konfigurowany od nowa bez
+resetu — co pozwala też znaleźć taki, który przy starcie nie odpowiedział.
 
 **Gdy odbiornik traci ustawienia.** Wszystko powyższe jest w pamięci RAM
 odbiornika: wyłączone przez firmware zdania NMEA, tryb stacjonarny, 38400,
@@ -1598,8 +1630,9 @@ zapisaną w sobie albo zniknął. Konsola podaje, który
 odbiornik od nowa tak jak `GR`, tylko bez resetu: sprawdza prędkość transmisji,
 znajdując go na tej z 9600, 19200, 38400, 57600 i 115200, z którą wrócił, potem
 NMEA, tryb stacjonarny, 38400, TIM-TP, `GE` `GC` `CD` `GNSS` i nowy survey-in,
-chyba że odbiornik zgłasza fix time-only; pętla jest w tym czasie w holdoverze.
-Na końcu `GNSS: set up again in 21 s`. Nie w czasie kalibracji, która potrzebuje
+chyba że odbiornik zgłasza fix time-only (zmienione `SVT` / `SVA` czekają wtedy
+na `GR`); pętla jest w tym czasie w holdoverze. Na końcu
+`GNSS: set up again in 21 s`. Nie w czasie kalibracji, która potrzebuje
 impulsów: czeka na jej koniec. Nie dwa razy w ciągu 10 minut: odbiornik, który
 restartuje się raz za razem, nie jest bez końca konfigurowany, a taki, który
 zniknął, jest szukany ponownie po 10 minutach i tak dalej, aż wróci. Raport
@@ -1748,6 +1781,7 @@ GNSS integrity: receiver u-blox 6/7/8 (CFG-NAV5/TP5)
     the receiver now: cable 50 ns, user 0 ns
   systems (GNSS): receiver's own
     the receiver now: GPS+QZSS+SBAS
+  signals (GSIG): receiver's own
 ```
 
 Pierwszy wiersz podaje rodzinę komunikatów, które odbiornik przyjmuje: z jego
@@ -1815,6 +1849,26 @@ GNSS: the receiver may restart its tracking for this; a survey-in may start agai
 Jeśli poprosisz M8T o cztery główne systemy, odpowiedź brzmi
 `GNSS: systems GPS+GAL+GLO+BDS - the receiver did not take it`; odbiornik
 zachowuje dotychczasowe ustawienia.
+
+W ZED-F9 także sygnały — `GSIG`. Samo pasmo L1:
+
+```
+> GSIG L1
+GSIG: sending the signals to the receiver (each system keeps its L1)
+  [auto-saved: GNSS]
+GNSS: signals GPS L1CA, GAL E1, GLO L1, BDS B1, QZSS L1CA - set (CFG-VALSET)
+GNSS: the receiver restarts its tracking for this; a survey-in may start again
+> GI
+  ...
+  signals (GSIG): GPS L1CA, GAL E1, GLO L1, BDS B1, QZSS L1CA
+    the receiver now: GPS L1CA, GAL E1, GLO L1, BDS B1, QZSS L1CA, SBAS L1CA
+    also on the receiver, off: GPS L2C, GAL E5B, GLO L2, BDS B2, QZSS L1S+L2C
+```
+
+Lista za długa na jeden wiersz ciągnie się dalej pod swoim początkiem.
+`GSIG L1L2` przywraca pasmo L2, a `GSIG OFF` to, co miał odbiornik; w LEA-6T
+albo M8T odpowiedź brzmi
+`GNSS: signals (GSIG) - only a Gen9 receiver has them: nothing sent`.
 
 **8. Wyjście 1PPS a UTC — `CD`.** 1PPS z picDIV jest powiązany z UTC, ale nie
 pokrywa się z nim: ma stałe przesunięcie rzędu mikrosekundy, które `CD` może
@@ -2034,17 +2088,25 @@ przeczyć.
 | `OCXO WARMUP` | pomarańczowy | oscylator nie nadaje się jeszcze do oceny |
 | `CALIBRATING` | pomarańczowy | `C`, `CT` albo `LC` celowo zmienia sygnał wyjściowy |
 | `HOLDOVER (manual)` | pomarańczowy | zamrożone poleceniem `MH` |
-| `HOLDOVER (fix lost)` | czerwony | fix zniknął albo przez 10 s nie było 1PPS (build 68) i pętla sama się zamroziła |
+| `HOLDOVER (fix lost)` | czerwony | fix zniknął i pętla sama się zamroziła |
+| `HOLDOVER (1PPS lost)` | czerwony | fix jest, ale przez 10 s nie było 1PPS (build 68) |
+| `HOLDOVER (integrity)` | czerwony | błąd integralności GNSS, jeden z wybranych poleceniem `GI` (build 72) |
+| `HOLDOVER (GNSS restart)` | czerwony | odbiornik jest restartowany (`GR`) albo ustawiany od nowa po utracie ustawień; ` SURVEY` nie jest do tego dopisywane |
+| `HOLDOVER (fix back)` | czerwony | wszystko wróciło: 10 s czystej referencji, zanim pętla znów ją przejmie |
 | `WAITING FOR GPS FIX` | czerwony | nie ma względem czego dyscyplinować |
 | `TEST MODE  LOOP OFF` | magenta | tryb testowy (`TEST`, build 72 — 4.10): pętla wyłączona, DAC w Twoich rękach; ma pierwszeństwo przed każdym innym stanem |
 
+Automatyczny holdover podaje swoją przyczynę (build 74); do builda 73 pasek
+pokazywał `HOLDOVER (fix lost)` przy każdej z nich, także podczas `GR`.
+
 ` SURVEY` jest dopisywane, gdy survey-in trwa dłużej, niż firmware na niego
 czeka (`continuing anyway`, 3.1), aż do przejścia odbiornika w Time Mode;
-wcześniej w wierszu częstotliwości widać zamiast tego `Survey …s +/-…m`. Kolor
-zielony celowo pojawia się powoli, a znika szybko: werdykt pętli dotyczy jednej
-sekundy i może się zmienić od pojedynczego zliczenia wahań licznika, więc pasek
-wymaga pięciu kolejnych sekund synchronizacji, zanim zmieni kolor na zielony,
-i dwóch sekund jej utraty, zanim z niego zrezygnuje.
+wcześniej w wierszu częstotliwości widać zamiast tego `Survey …s +/-…m` (poniżej
+metra: `+/-…mm`). Kolor zielony celowo pojawia się powoli, a znika szybko:
+werdykt pętli dotyczy jednej sekundy i może się zmienić od pojedynczego
+zliczenia wahań licznika, więc pasek wymaga pięciu kolejnych sekund
+synchronizacji, zanim zmieni kolor na zielony, i dwóch sekund jej utraty, zanim
+z niego zrezygnuje.
 
 Po resecie pasek przez pewien czas pozostaje pomarańczowy, nawet gdy OCXO jest
 nagrzany, a odbiornik już w Time Mode. Żadna pętla nie steruje, dopóki nie
@@ -2320,7 +2382,7 @@ danego położenia oraz parę kodów.
 | `MH` / `MD` | holdover (PWM zamrożony, oscylator pracuje swobodnie — albo, w algorytmach 10–13, sterowany przez model holdoveru, gdy na to zasłużył: 4.7) / dyscyplinowanie |
 | `TEST [ON\|OFF]` | tryb testowy (build 72, 4.10): pętla wyłączona, DAC w Twoich rękach (`SP`, `up`/`dp`), nic nie jest zapisywane w pamięci flash — każde polecenie, które by zapisywało, jest odrzucane do `TEST OFF`, które przywraca kod. Bez argumentu: czy jest włączony i od ilu minut. Tylko w RAM-ie |
 | `F` | opróżnia bufory pierścieniowe uśredniania częstotliwości |
-| `T [baud]` | przezroczysty tunel GPS przez USB dla u-center, 300 s (prędkość 4800..921600) |
+| `T [0\|1\|baud]` | przezroczysty tunel GPS przez USB dla u-center: `T`, `T 1` albo `T <baud>` (4800..921600) go otwierają, `T 0` zamyka — przez Bluetooth albo wpisane w tunel po sekundzie ciszy (build 75; do builda 74 zamykał się po 300 s) |
 
 ### Wybór algorytmu i klasyczne PID (zob. Część 4)
 | Polecenie | Zakres | Co robi |
@@ -2380,13 +2442,14 @@ czas trwania zakłócenia), `KL` (wypisuje stan filtru) — znaczenie w Części
 | `HM TAU <min>` | 10..720 | opóźnienie wejść (120) — rozpoczyna naukę od nowa |
 | `HM MEM <h>` | 12..240 | pamięć modelu (48) — rozpoczyna naukę od nowa |
 | `HM RESET` | — | rozpoczyna naukę od nowa |
-| `GI` | — | integralność GNSS: antena, zagłuszanie, spoofing; maski, opóźnienia i systemy (4.8, przykłady w 4.9) |
+| `GI` | — | integralność GNSS: antena, zagłuszanie, spoofing; maski, opóźnienia, systemy i sygnały (4.8, przykłady w 4.9) |
 | `GI 0\|ALL\|ANT JAM SPOOF` | — | które usterki uruchamiają holdover (0 = tylko informowanie, domyślnie) |
 | `GE <st>\|OFF` | 0..60 | maska elewacji (`OFF` = wartość własna odbiornika) |
 | `GC <dBHz>\|OFF` | 1..50 | minimalny C/N0 satelity (`OFF` = wartość własna odbiornika) |
 | `CD <ns> [<user ns>]\|OFF` | ±20000 / ±1000000 | opóźnienie kabla antenowego i opóźnienie użytkownika — przesuwa PPS (4.9: 1PPS na UTC) |
 | `GNSS <lista>\|OFF` | GPS GAL GLO BDS QZSS SBAS | konstelacje (GPS jest zawsze zachowywany; niedostępne w LEA-6T) |
-| `GR [HOT\|WARM\|COLD]` | — | restartuje odbiornik i konfiguruje go od nowa: jak przy starcie, potem `GE GC CD GNSS`, potem nowy survey-in; w tym czasie pętla jest w holdoverze (4.8). Robione samoczynnie, bez resetu, gdy odbiornik stracił ustawienia |
+| `GSIG <lista>\|OFF` | `L1` `L1L2` `L1L5` albo sygnały: GPS L2C L5, GAL E5A E5B, GLO L2, BDS B2 B2A, QZSS L1S L2C L5 | sygnały F9 (build 75): zawsze sygnał L1 każdego systemu i to, co podano obok niego; zapisywane są tylko sygnały, które odbiornik ma (`OFF` = własne odbiornika; niedostępne w LEA-6T i M8T) |
+| `GR [HOT\|WARM\|COLD]` | — | restartuje odbiornik i konfiguruje go od nowa: jak przy starcie, potem `GE GC CD GNSS GSIG`, potem nowy survey-in — nie na odbiorniku, który zachował Time Mode, chyba że zmieniły się `SVT` / `SVA`; w tym czasie pętla jest w holdoverze (4.8). Robione samoczynnie, bez resetu, gdy odbiornik stracił ustawienia |
 
 ### GPS, czas, czujniki
 | Polecenie | Zakres | Co robi |
@@ -2594,7 +2657,7 @@ Praktyczna lista kontrolna, po raz ostatni:
 | Po wgraniu nie ma portu szeregowego USB | naciśnij RESET; jeśli nadal go nie ma — sterownik Zadig dla VID 0483/PID 5740 (Część 2.5) |
 | Ustawienia/kalibracja zniknęły po wgraniu | ktoś użył **Erase Chip** — to zasada sektora 7 (Część 2.2); powtórz `CT`, `LC`, `ES` |
 | Żółta dioda LED nie świeci | brak fixa GPS i brak holdoveru — antena, widok nieba, kabel. W holdoverze dioda zawsze miga, więc zgaszona dioda nigdy nie oznacza zamrożonego wyjścia |
-| `HDOP:TIME` się nie pojawia | survey-in nie zakończył się (wymaga odbiornika czasowego + `SV 1` + dobrego widoku nieba); jest powtarzany po każdym zaniku zasilania. Od builda 72 odbiornik, który nie jest czasowy, nie dostaje survey-in wcale (`LEA-T: not a timing receiver`) |
+| `HDOP:TIME` się nie pojawia | survey-in nie zakończył się (wymaga odbiornika czasowego + `SV 1` + dobrego widoku nieba); jest powtarzany po każdym zaniku zasilania. Od builda 72 odbiornik, który nie jest czasowy, nie dostaje survey-in wcale (`NEO-M8N: not a timing receiver`, na początku nazwa odbiornika) |
 | `CT` kończy się niepowodzeniem / odrzuca K | połączenia EFC albo czułość przestrajania oscylatora poza zakresem 0,01–2 mHz/LSB — sprawdź bufor DAC i zakres EFC |
 | `LC` kończy się niepowodzeniem | najpierw wykonaj `CT`; nie poruszaj urządzeniem przez te 5 minut |
 | Trend stale `NoCT` (algorytm 12) | wzmocnienie automatyczne, ale CT nigdy nie zostało wykonane → `CT` |
@@ -3134,7 +3197,7 @@ polecenie, które zapisałoby coś do pamięci flash, a także kalibracje.
 | `RP` / `RR` | wstrzymanie / wznowienie raportu | nie |
 | `F` | czyści uśrednienia częstotliwości | — |
 | `CS` | statystyka korekt z ostatnich 100 … 100k korekt | — |
-| `T [baud]` | tunel GPS na USB dla u-center, 300 s; 4800..921600 bodów | — |
+| `T [0\|1\|baud]` | tunel GPS na USB dla u-center: 1 albo 4800..921600 bodów go otwiera, 0 zamyka | — |
 | `MH` / `MD` | ręczny holdover / z powrotem dyscyplinowanie | nie |
 | `TEST [ON\|OFF]` | tryb testowy: pętla wyłączona, DAC ręcznie, bez zapisów do pamięci flash (4.10) | nie |
 
@@ -3244,6 +3307,7 @@ polecenie, które zapisałoby coś do pamięci flash, a także kalibracje.
 | `GC [dBHz\|OFF]` | próg C/N0 dla każdego satelity, 1..50 dBHz | auto |
 | `CD [ns [user]\|OFF]` | opóźnienie kabla antenowego ±20000 ns, opóźnienie użytkownika ±1000000 ns | auto |
 | `GNSS [list\|OFF]` | konstelacje: GPS GAL GLO BDS QZSS SBAS (GPS zawsze zostaje) | auto |
+| `GSIG [L1\|L1L2\|L1L5\|list\|OFF]` | sygnały F9; L1 każdego systemu zawsze zostaje (build 75) | auto |
 | `GR [HOT\|WARM\|COLD]` | restart odbiornika i ponowne ustawienie (bez argumentu HOT) | — |
 | `SV 0\|1` | survey-in w odbiorniku czasowym (kompilacje z odbiornikiem czasowym) | auto |
 | `SVT [s\|DEF]` / `SVA [m\|DEF]` | survey-in: najkrótszy czas 10..86400 s / dokładność 0,01..100 m (kompilacje z odbiornikiem czasowym) | auto |
@@ -3314,23 +3378,27 @@ Część 3.1.
 | `UBX: sending CFG-NAV5 (stationary mode)...` · `UBX: CFG-NAV5 ACK` · `UBX: CFG-NAV5 (min mask) ACK` | ustawiony model stacjonarny |
 | `UBX: CFG-NAV5 … — retrying with dynModel-only mask` · `UBX: minimal mask also …` · `UBX: CFG-NAV5 skipped — firmware may have locked nav config` · `UBX: GPSDO operates normally without stationary mode` · `UBX: NAK received` | odbiornik odrzucił ustawienie; nieszkodliwe, zostaje przy własnym |
 | `GPS: UBX-TIM-TP enabled (sawtooth qErr)` · `GPS: TIM-TP enable not ACKed (receiver may lack it)` | `SAW` ma swoje dane · ten odbiornik ich nie daje |
-| `GPS: receiver …` · `GPS: no MON-VER answer - the receiver's generation is not known` | co odbiornik mówi o sobie i czy przyjmuje survey-in |
-| `LEA-T: receiver at boot: …` · `LEA-T: receiver now: …` | stan survey-in i fixa odbiornika czasowego (nigdy jego pozycja) |
-| `LEA-T: survey-in limits … s, … mm` | progi nowego survey-in (`SVT`, `SVA`) |
-| `LEA-T: already in Time Mode … - not restarting it` | zmierzona pozycja przetrwała reset: bez nowego survey-in |
-| `LEA-T: starting survey-in (Time Mode)` · `LEA-T: survey-in command accepted` · `LEA-T: accepted CFG-…` · `LEA-T: monitoring via TIM-SVIN` | zaczyna się survey-in; zegar pokazuje `Sur` |
-| `LEA-T: svin dur=…s acc=…mm valid=… active=…` | postęp survey-in |
-| `LEA-T: survey-in complete (…) — time-only fix active` | gotowe: Time Mode |
-| `LEA-T: survey-in safety timeout (…) — continuing anyway` | czas minął, zanim osiągnięto dokładność — zwykle słaby widok nieba; płytka pracuje dalej |
-| `LEA-T: the receiver has stopped its survey-in without a position (at … s)` | odbiornik zrezygnował; płytka ustawia go od nowa (niżej) |
-| `LEA-T: no TIM-SVIN/NAV-SVIN response — not in survey mode, stopping monitor` · `LEA-T: no start command ACKed — module may already be timing` | brak stanu survey-in: odbiornik może już być w Time Mode |
-| `LEA-T: not a timing receiver - no survey-in is sent to it; navigation mode` · `LEA-T: refused, and no survey status from it - not a timing receiver; navigation mode` | odbiornik nawigacyjny: bez survey-in |
-| `LEA-T: survey-in DISABLED (SV 0) — staying in nav mode` | `SV 0` |
-| `Entering tunnel mode...` · `GPS tunnel active on this USB port.` · `Tunnel mode exited.` | `T`: tunel dla u-center |
-| `GNSS: elevation mask … - set (…)` · `GNSS: C/N0 floor … - set (…)` · `GNSS: antenna cable delay … ns, user delay … ns - set (…)` · `GNSS: systems … - set (…)` | zapisano ustawienie odbiornika (`GE`, `GC`, `CD`, `GNSS`; także przy starcie i po restarcie) |
+| `GPS: receiver …` · `GPS: no MON-VER answer - the receiver's generation is not known` | co odbiornik mówi o sobie i czy przyjmuje survey-in. Jego nazwa zaczyna wiersze poniżej (`…:`, build 74): `LEA-M8T:`, `ZED-F9T:`, `u-blox 6:`, gdy nie podaje modelu, `GPS:`, gdy nie powiedział, czym jest; do builda 73 wszędzie `LEA-T:` |
+| `…: receiver at boot: …` · `…: receiver now: …` | stan survey-in i fixa odbiornika czasowego (nigdy jego pozycja) |
+| `…: survey-in limits … s, … mm` | progi nowego survey-in (`SVT`, `SVA`) |
+| `…: already in Time Mode … - not restarting it` | zmierzona pozycja przetrwała reset: bez nowego survey-in |
+| `…: in Time Mode, but SVT / SVA have changed - a new survey-in to them` · `…: Time Mode off first …` | `GR` po zmianie `SVT` lub `SVA`: survey-in z nowymi limitami mimo Time Mode; F9 jest najpierw wyprowadzany z Time Mode (build 74) |
+| `…: starting survey-in (Time Mode)` · `…: survey-in command accepted` · `…: accepted CFG-…` · `…: monitoring via TIM-SVIN` | zaczyna się survey-in; zegar pokazuje `Sur` |
+| `…: svin dur=…s acc=…mm valid=… active=…` | postęp survey-in |
+| `…: survey-in complete (…) — time-only fix active` | gotowe: Time Mode |
+| `…: no new survey-in under way - only the last one's flags; navigation mode (GR to try again)` | survey-in uruchomione w miejsce zakończonego, a przez minutę odbiornik nie pokazał go w toku ani nie wszedł w Time Mode: nawiguje; `GR` próbuje jeszcze raz (build 75) |
+| `…: survey-in safety timeout (…) — continuing anyway` | czas minął, zanim osiągnięto dokładność — zwykle słaby widok nieba; płytka pracuje dalej |
+| `…: the receiver has stopped its survey-in without a position (at … s)` | odbiornik zrezygnował; płytka ustawia go od nowa (niżej) |
+| `…: no TIM-SVIN/NAV-SVIN response — not in survey mode, stopping monitor` · `…: no start command ACKed — module may already be timing` | brak stanu survey-in: odbiornik może już być w Time Mode |
+| `…: not a timing receiver - no survey-in is sent to it; navigation mode` · `…: refused, and no survey status from it - not a timing receiver; navigation mode` | odbiornik nawigacyjny: bez survey-in |
+| `…: survey-in DISABLED (SV 0) — staying in nav mode` | `SV 0` |
+| `Entering tunnel mode...` · `GPS tunnel active on this USB port.` · `T 0, typed here after a second's pause, closes it.` · `Tunnel mode exited.` | `T`: tunel dla u-center, otwarty do `T 0` |
+| `GNSS: elevation mask … - set (…)` · `GNSS: C/N0 floor … - set (…)` · `GNSS: antenna cable delay … ns, user delay … ns - set (…)` · `GNSS: systems … - set (…)` · `GNSS: signals … - set (…)` | zapisano ustawienie odbiornika (`GE`, `GC`, `CD`, `GNSS`, `GSIG`; także przy starcie i po restarcie) |
 | `GNSS: … - the receiver did not take it` | odrzucone; odbiornik zostaje przy własnym |
-| `GNSS: systems … - already what the receiver runs` | nic nie wysłano |
+| `GNSS: systems … - already what the receiver runs` · `GNSS: signals … - already what the receiver runs` | nic nie wysłano |
 | `GNSS: the receiver may restart its tracking for this; a survey-in may start again` | po zmianie konstelacji |
+| `GNSS: the receiver restarts its tracking for this; a survey-in may start again` | po zmianie sygnałów (build 75) |
+| `GNSS: signals (GSIG) - only a Gen9 receiver has them: nothing sent` · `GNSS: signals (GSIG) - no answer for any of their keys: nothing sent` | `GSIG` na odbiorniku bez kluczy sygnałów |
 | `GNSS restart: … start - holdover first` · `GNSS restart: UBX-CFG-RST sent (controlled software reset)` · `GNSS restart: done in … s` | `GR`; pętla w tym czasie jest w holdoverze |
 | `GNSS restart: the receiver has taken no UBX command - set up again, not reset` · `… - but the receiver has taken no UBX command since` | odbiornik bez UBX jest tylko ustawiany od nowa |
 | `GNSS: the receiver has lost its settings - …` | odbiornik zrestartował się sam, przerwał survey-in albo przez 10 s nie wysłał NMEA |
@@ -3435,6 +3503,8 @@ a potem jednym z nawiasów poniżej. Pełne odpowiedzi raportów — `LL`, `KL`,
 | `TEST: busy - try again` · `TEST: a save to the flash is under way - try again` | wpisz to ponownie za chwilę |
 | `TEST: not during a calibration` · `TEST: not during the OCXO warm-up` | poczekaj do końca |
 | `T: not while the receiver restarts (GR) - try again when it is done` | poczekaj na `GNSS restart: done` |
+| `Switching to GPS tunnel mode (bridge on USB)` · `open until T 0 - here, or typed into the tunnel after a second's pause` · `T: closing the GPS tunnel` | `T` otwiera tunel, `T 0` go zamyka (build 75) |
+| `T: the GPS tunnel is not open` · `T: the GPS tunnel is open already - T 0 closes it` | `T 0` bez otwartego tunelu; `T` przy otwartym |
 | `Unknown command: …` · `Type H for help` | literówka albo polecenie funkcji, której nie wkompilowano |
 | `LA 12: needs the LTIC phase detector …` · `DAC: … is not compiled into this build` · `picDIV support not compiled in (GPSDO_PICDIV)` | nie ma tego w tej kompilacji (`gpsdo_config.h`) |
 | `LC: WARNING — no CT calibration yet, …` | `LC` przed `CT`: działa dalej, ale najpierw wykonaj `CT` |

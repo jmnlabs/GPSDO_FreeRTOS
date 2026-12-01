@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_settings_store.h  —  persistent user settings via the flash ring
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  *
  * Settings are stored as a REC_SETTINGS slot in the flash ring (sector 7),
  * alongside the live data (REC_LIVE). This gives them the same atomicity
@@ -218,6 +218,11 @@ typedef struct {
      * from 420 to 428 bytes. Checked with offsetof under arm-none-eabi. */
     uint32_t svin_min_s;     /* g_svin_min_s, seconds; 0 = the build's        */
     uint32_t svin_acc_mm;    /* g_svin_acc_mm, millimetres; 0 = the build's   */
+    /* An F9's signals (GSIG) - build 75, appended under the rule above and
+     * saved with the receiver group: an older record reads back 0, the
+     * receiver's own signals. The word after svin_acc_mm: the block grows
+     * from 428 to 432 bytes. Checked with offsetof under arm-none-eabi. */
+    uint16_t gnss_sig;       /* g_gnss_sig (UBXM_SIG_*); 0 = receiver's own   */
 } SettingsBlock_t;
 
 /* The size SETTINGS_VER 6 had when it was frozen, and the shortest
@@ -246,7 +251,7 @@ typedef enum {
     SET_SPAN   = 8,   /* span record + everything a span move re-derives: */
                       /* the PID group, the LTIC loop gains, and pwm       */
     SET_HM     = 9,   /* the holdover model's settings (build 72)         */
-    SET_GNSS   = 10,  /* GI, GE, GC, CD, GNSS, SVT, SVA (build 72)        */
+    SET_GNSS   = 10,  /* GI, GE, GC, CD, GNSS, SVT, SVA (build 72), GSIG  */
     SET_ALGO_ALL = 11, /* SET_ALGO and SET_ALGO12 in one write: what the  */
                       /* operator's `ES ALGO` saves (build 72)            */
 } settings_partial_t;

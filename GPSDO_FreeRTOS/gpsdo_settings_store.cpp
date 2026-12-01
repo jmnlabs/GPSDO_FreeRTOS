@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_settings_store.cpp  —  persistent user settings via the flash ring
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  *
  * See gpsdo_settings_store.h for the design. This module snapshots the runtime
  * settings globals into a flat SettingsBlock_t and stores it as a REC_SETTINGS
@@ -25,7 +25,7 @@
 #include "gpsdo_ubx_timtp.h"      /* g_qerr_enable (SAW master switch) */
 #include "gpsdo_span.h"           /* the span record (PB14)            */
 #include "gpsdo_holdmodel.h"      /* HM settings (build 72)            */
-#include "gpsdo_gnss.h"           /* GI / GE / GC / CD / GNSS          */
+#include "gpsdo_gnss.h"           /* GI / GE / GC / CD / GNSS / GSIG   */
 #include <math.h>
 #include <string.h>
 
@@ -114,6 +114,7 @@ static void put_gnss(SettingsBlock_t *s)
     s->tp_user_ns  = g_tp_user_ns;
     s->svin_min_s  = g_svin_min_s;      /* 0 stays "not set": the build's limit */
     s->svin_acc_mm = g_svin_acc_mm;
+    s->gnss_sig    = g_gnss_sig;        /* build 75; 0 = the receiver's own      */
 }
 
 /* ---- snapshot: runtime -> SettingsBlock_t ---- */
@@ -292,6 +293,8 @@ static void apply_full(const SettingsBlock_t *s)
     }
     if (s->gnss_mincno <= 50u)                          g_gnss_mincno = s->gnss_mincno;
     if ((s->gnss_sys & ~GNSS_SYS_VALID) == 0u)   g_gnss_sys = s->gnss_sys;
+    /* GSIG (build 75): 0, or a set with every system's L1 signal in it */
+    if (s->gnss_sig == 0u || (s->gnss_sig & GNSS_SIG_L1) == GNSS_SIG_L1) g_gnss_sig = s->gnss_sig;
     if (s->tp_set == 1u && s->tp_cable_ns >= -20000 && s->tp_cable_ns <= 20000 &&
         s->tp_user_ns >= -1000000 && s->tp_user_ns <= 1000000) {
         g_tp_set = true; g_tp_cable_ns = s->tp_cable_ns; g_tp_user_ns = s->tp_user_ns;

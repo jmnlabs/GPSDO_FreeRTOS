@@ -50,7 +50,7 @@ for. On connect it reads the board's own version and compares:
 offered one:
 
 ```
-connected — firmware v1.10.73rt  2026-11-22 10:59  CRC 6BF4FFFE
+connected — firmware v1.10.77rt  2026-12-01 10:59  CRC 6BF4FFFE
 ```
 
 The three facts answer different questions. The **version** says which protocol
@@ -79,7 +79,7 @@ of. Use the pair that shipped together.
 | **PID algo 3-9** | One page per algorithm, picked at the top as on the LTIC tab (build 72), with its name, a few words on what it does and only the settings it takes: Kp / Ki / Kd / I_LIMIT for 3-7, I_LIMIT and the blend's `BC` / `BS` for 8, I_LIMIT and `NS` for 9. What the board gave at connect fills the boxes as an algorithm is picked |
 | **LTIC (algo 10-13)** | One page per algorithm, picked at the top (build 72). 10: per-stage PID for the three-stage phase loop, plus the detector calibration and the damping-average window (`FAD` / `FAL`, per stage); 11: the continuous-PI parameters (`LG`, `LD`, `LTC`, …); 12: the two scalars (`MG`, `MR`) and the eleven per-level phase limits; 13: the Kalman filter's `KR`, `KQ`, `KT`, `KC` and `KF`, and what `KL` says. Picking a page sends nothing and follows the board when it changes algorithm; **Make active** sends `LA`, after asking |
 | **Calibration** | The detector constants (`LNV`, `LZO`, `LRN`, `LCV`, `LAT`, `LIV`, `LPOL`): Read (`LL`), Save (`ES LTIC`). Under them, read only (build 72), the EFC span jumper as `SPAN` reports it: the position it is in and, for FULL and REDUCED, what `CT` measured there — K in mHz/LSB and in LSB/Hz, and the null — with their ratio and the code pair; read at connect, and again after a `SPAN:` message or the end of a `CT` |
-| **GNSS** | The receiver and its survey-in (build 72): systems, masks, delays, the faults that start a holdover, `SV` / `SVT` / `SVA`; **Send and restart**; what the module says |
+| **GNSS** | The receiver and its survey-in (build 72): systems, signals (build 75), masks, delays, the faults that start a holdover, `SV` / `SVT` / `SVA`; **Send and restart**; what the module says |
 | **Raw monitor** | Everything the board sends, unparsed |
 | **Help** | The full firmware command reference, in the algorithms' own order |
 
@@ -119,6 +119,17 @@ beside a setting sends its `OFF` or `DEF`. The tab needs firmware build 72 or
 later (released as v1.10); an older one answers `Unknown command`, and the tab
 says so.
 
+With the systems left to the module (*module's own*), their boxes show the ones
+it uses, as `GI` reports them (build 75; until then GPS alone). **Signals**
+(build 75) has a row for each system: its L1 signal, always on, and a box for
+each of its other signals — L2C, L5, E5a, E5b, B2, B2a, QZSS L1S — open only
+when the module has that signal. SBAS (build 76) has no kept L1: its L1CA is a
+box like QZSS L1S, sent only when ticked — a timing module comes with SBAS off.
+A module that reports none (a u-blox 6, 7 or 8, or a board before build 75)
+leaves them all closed. *module's own* there sends `GSIG OFF`; otherwise the
+boxes go as `GSIG`, e.g. `GSIG GPS_L2C,GAL_E5B` (manual 4.8). A change of
+signals restarts the module's tracking.
+
 It fills itself from the report `GI` prints: on connect, with **Read**, and
 after a restart. **Send and restart** lists what it will send — only the
 settings that differ from what the board holds, each saved on the board as it
@@ -127,9 +138,12 @@ beside it: **Hot start** keeps what the module knows of the sky and is back in
 seconds, **Warm start** forgets the ephemerides, **Cold start** forgets
 everything (u-blox's advice after switching a system off). The loop holds over
 until the module is back; it is set up again as at boot, and a new survey-in
-starts with the tab's limits, in navigation mode until it is done.
-**Restart only** restarts the module and sends nothing. The status line says
-when the module is back, and what the board said meanwhile is under the report.
+starts with the tab's limits, in navigation mode until it is done — unless the
+module kept Time Mode through the restart and the limits have not changed
+(build 74). **Restart only** restarts the module and sends nothing. The status
+line says when the module is back, and what the board said meanwhile is under
+the report. A `GR` typed in the command box is followed the same way (build 75;
+until then only the tab's own restarts were).
 
 When the board finds that the module has lost its settings by itself and sets it
 up again (build 72, manual 4.8), the tab follows it as it follows a restart: the

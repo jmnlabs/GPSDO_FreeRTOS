@@ -1,7 +1,7 @@
 /*
  * gpsdo_backlight.h — TFT backlight dimming on PB5 (TIM3 CH2)
  *
- * Part of GPSDO v1.08.59rt
+ * Part of GPSDO v1.10.77rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * AI:       Claude Opus 5 (Anthropic), GLM-5.3 Max (Z.ai), Qwen3.8-Max

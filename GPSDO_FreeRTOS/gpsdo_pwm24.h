@@ -1,6 +1,6 @@
 /* =======================================================================
  * gpsdo_pwm24.h — 24-bit control voltage from a short PWM plus dithering
- * Part of GPSDO v1.08.67rt
+ * Part of GPSDO v1.10.77rt
  *
  * The idea is Alan Cashin's (MIS42N on EEVblog), from his Budget GPSDO: run the
  * PWM at fewer bits than you need, and vary the duty cycle from one period to the

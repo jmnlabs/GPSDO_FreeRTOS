@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_holdmodel_core.cpp — the holdover model, hardware-independent part
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  *
  * See gpsdo_holdmodel_core.h for what the model is and why it has a pressure
  * term. No Arduino, no FreeRTOS, nothing but <math.h>: the same file is built

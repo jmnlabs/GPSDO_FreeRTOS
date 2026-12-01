@@ -1,7 +1,7 @@
 /*
  * gpsdo_health.h — self-assessment from the loop's own corrections.
  *
- * Part of GPSDO v1.08.65rt
+ * Part of GPSDO v1.10.77rt
  *
  * WHY THIS EXISTS
  * ---------------

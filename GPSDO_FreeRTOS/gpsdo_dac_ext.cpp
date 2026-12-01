@@ -1,7 +1,7 @@
 /*
  * gpsdo_dac_ext.cpp — AD5680 external 18-bit DAC, bit-banged GPIO. No hardware SPI.
  *
- * Part of GPSDO v1.08.59rt
+ * Part of GPSDO v1.10.77rt
  *
  * Pins: CS=PB4, SCK=PB0, MOSI=PB2. PB2 doubles as BOOT1 — sampled only at
  * reset, and the AD5680's DIN never pulls it, so with no pull-up on the

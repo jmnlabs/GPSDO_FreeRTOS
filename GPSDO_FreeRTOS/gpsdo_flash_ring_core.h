@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_flash_ring_core.h  —  hardware-INDEPENDENT ring-buffer logic
  *
- * Part of GPSDO v1.08.65rt
+ * Part of GPSDO v1.10.77rt
  *
  * This is the pure algorithm: signature/version validation, slot packing,
  * CRC, newest-slot selection, wrap handling and garbage detection. It knows

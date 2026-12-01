@@ -1,6 +1,6 @@
 /* ======================================================================
  * gpsdo_flash_ring_core.c  —  hardware-independent ring-buffer logic
- * Part of GPSDO v1.08.65rt
+ * Part of GPSDO v1.10.77rt
  * See gpsdo_flash_ring_core.h for the design and rationale.
  * ====================================================================== */
 #include "gpsdo_flash_ring_core.h"

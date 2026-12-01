@@ -31,7 +31,36 @@ publicaron.
 
 ---
 
-## [v1.10] — publicado 2026-11-24 (build 73)
+## [v1.10] — publicado 2026-12-01 (build 77) · build 73 publicado 2026-11-24
+
+Build 75, `GPSDO v1.10.75rt`, sigue el survey-in hasta el final. El firmware
+leía los campos del mensaje NAV-SVIN de un ZED-F9T desplazados 4 bytes, así que
+toda respuesta que llegaba a tiempo parecía un survey terminado: minutos después
+de un `GR` el firmware dejaba de seguir el survey mientras el receptor seguía
+con él en modo de navegación, y al arrancar podía tomar un receptor que navegaba
+por uno en Time Mode. Lo encontró Dan Wiering. Además esperaba solo medio
+segundo el estado del survey, que llega con la siguiente solución de navegación
+del receptor: tras un `GR` un LEA-M8T podía quedarse sin responder hasta que el
+firmware renunciaba a su survey, y un TIM-TP que llegaba mientras esperaba se
+perdía, con su corrección del diente de sierra. Los segundos de un survey ya no
+vuelven a 0 tras 65535, las primeras respuestas tras un survey nuevo ya no
+pueden terminarlo con las banderas del anterior, la pantalla de arranque del TFT
+nombra el receptor, y la pestaña GNSS del tuner sigue también un `GR` escrito en
+la caja de comandos. A petición del autor añade también las señales de un ZED-F9
+(`GSIG`), cada una por separado, en la consola y en la pestaña GNSS del tuner,
+mantiene el túnel GPS abierto hasta `T 0`, reproduce la animación de arranque
+del tuner en la mitad de tiempo y da a cada sensor su propia fila en la pantalla
+de arranque del TFT. Aún sin publicar.
+
+Build 74, `GPSDO v1.10.74rt`, corrige en v1.10 la comprobación del receptor tras
+un reinicio: después de un `GR`, y después de configurar de nuevo un receptor
+que se había reiniciado solo, un LEA-6T o un LEA-M8T que volvía navegando se
+tomaba por uno en Time Mode y no recibía survey-in. La comprobación lee ahora el
+NAV-STATUS del receptor, cosa que antes nunca llegaba a hacer a tiempo, y un
+`GR` después de cambiar `SVT` o `SVA` inicia un survey-in también en un receptor
+que conservó el Time Mode, como hace un ZED-F9T. La barra de estado del TFT
+nombra la causa de un holdover automático, y las líneas del receptor empiezan
+con su nombre en lugar de `LEA-T:`. El build 74 solo corrió en placas de prueba.
 
 Build 73, `GPSDO v1.10.73rt`, lleva el trabajo del build 72 como v1.10. El
 build 72 funcionó en placas de prueba como `GPSDO v1.09.72rt`; la v1.09 nunca se
@@ -57,6 +86,337 @@ Windows 10. A un receptor que pierde sus ajustes por sí solo se le vuelve a
 configurar, un survey-in solo va a un receptor que lo admite, en el mensaje de
 su propia generación, y el receptor se encuentra a cada velocidad estándar por
 sus propios datos.
+
+### Cambiado (build 77)
+
+- **La TFT muestra la precisión del survey en milímetros por debajo de un
+  metro.** El banner la redondeaba a metros enteros, así que un survey largo
+  que había bajado a unos centímetros mostraba `Survey 76020s +/-0m`; por
+  debajo de un metro muestra ahora, por ejemplo, `Survey 76020s +/-67mm`. Las
+  pantallas de 16 y 20 columnas siguen en metros enteros: no tienen sitio. A
+  petición del autor.
+
+### Verificación (build 77)
+
+- Todas las configuraciones compilan limpias en el hostcheck; pasan todos los
+  conjuntos de pruebas de host (27).
+
+### Corregido (build 76)
+
+- **GSIG ya no activa SBAS.** La señal L1 de cada sistema sigue activa con
+  cualquier ajuste de GSIG, y el build 75 contaba L1C/A de SBAS entre ellas,
+  así que cualquier ajuste de GSIG activaba SBAS — también en un ZED-F9T, que
+  viene con él desactivado. L1C/A de SBAS y L1S de QZSS, que complementan a
+  las demás, ahora solo se envían si se nombran; si no, quedan como las tiene
+  el receptor. Reportado por Dan Wiering.
+- **Un GSIG rechazado muestra lo que llegó a la placa.** Bajo la lista de
+  nombres imprime ahora el argumento tal como llegó, con cada byte fuera del
+  ASCII simple escrito como `\xNN` — una comilla copiada de un correo, por
+  ejemplo. Reportado por Dan Wiering.
+- **La pestaña GNSS del tuner ya no conserva L1C/A de SBAS.** Sus casillas
+  mostraban L1C/A de SBAS como una L1 siempre activa; ahora es una casilla
+  como L1S de QZSS, que solo se envía si se marca, y la pestaña envía entonces
+  `SBAS_L1CA`. Reportado por Dan Wiering.
+- **GI ya no da al survey 0.000 m antes de que el receptor diga nada.** Justo
+  después de `GR` la línea del survey decía `surveying, 0 s, 0.000 m`, que
+  parece una precisión perfecta; hasta el primer NAV-SVIN dice ahora
+  `no accuracy from the receiver yet`. Reportado por Dan Wiering.
+
+### Cambiado (build 76)
+
+- **El número de satélites pasa de 12 en un u-blox.** El campo de satélites
+  usados de GGA se detiene en 12 en un receptor u-blox — el antiguo 00-12 de
+  NMEA —, mientras que un M8T o un F9T suele usar muchos más. El receptor
+  envía ahora también UBX-NAV-PVT, cuyo número no tiene ese límite, y cuando
+  GGA dice 12 las pantallas y la línea de estado muestran el de NAV-PVT, si
+  tiene menos de 3 s. Con menos satélites, o con un receptor sin NAV-PVT (un
+  u-blox 6, otra marca), queda el número de GGA, así que una antena perdida
+  sigue mostrando 0 al instante. A petición de Dan Wiering.
+
+### Verificación (build 76)
+
+- Todas las configuraciones compilan limpias en el hostcheck; pasan todos los
+  conjuntos de pruebas de host (27).
+
+### Añadido (build 75)
+
+- **Las señales de un ZED-F9 (`GSIG`), cada una por separado.** `GNSS` elige
+  las constelaciones; un F9 sigue además las señales de cada una en dos
+  bandas, y no se podían elegir. `GSIG L1` deja solo la señal L1 de cada
+  sistema, `GSIG L1L2` añade la banda L2 — L2C de GPS y QZSS, E5b de Galileo,
+  B2I de BeiDou, L2OF de GLONASS — y `GSIG L1L5` la banda L5 de un F9 L1/L5;
+  las señales también pueden nombrarse una a una, como las lista `GI`
+  (`GSIG GPS L2C, GAL E5B`), entre ellas L1S de QZSS. La señal L1 de cada
+  sistema se conserva siempre. El firmware lee qué claves de señal tiene el
+  receptor, banda a banda, escribe solo esas, y no escribe nada cuando nada
+  difiere: cualquier cambio reinicia el subsistema GNSS del receptor.
+  `GSIG OFF` le devuelve lo que tenía. `GI` muestra el ajuste, lo que el
+  receptor sigue y lo que tiene pero no sigue. El ajuste se guarda con el
+  grupo del receptor (`ES GNSS`; el bloque de ajustes crece de 428 a
+  432 bytes) y se envía de nuevo en cada arranque y tras un `GR`; a un u-blox
+  6, 7 u 8, que no tiene esas claves, no se le envía ninguna. La pestaña GNSS
+  del tuner tiene una casilla para cada señal, abierta solo si el módulo la
+  tiene. A petición del autor.
+
+### Corregido (build 75)
+
+- **El survey-in de un ZED-F9T se lee donde lo pone su mensaje.** NAV-SVIN, el
+  estado del survey que informa un ZED-F9T, empieza con un byte de versión y
+  tres bytes reservados, y el firmware lo leía como si no estuvieran: tomaba
+  el tiempo de la semana por la duración del survey, parte de la posición
+  media por su precisión y el byte bajo del número de observaciones — casi
+  nunca 0 — por `valid`. La mayoría de las respuestas llegaban con la
+  siguiente solución de navegación del receptor, cuando el firmware ya había
+  dejado de esperar, y se leían las de TIM-SVIN, así que las líneas del survey
+  parecían correctas. La primera respuesta NAV-SVIN que llegaba a tiempo
+  terminaba el survey (`survey-in complete (valid flag)`) mientras el receptor
+  seguía con él en modo de navegación, y `GI` decía
+  `now: no survey under way - navigation mode`: un survey a `SVT 86400`
+  terminaba a los pocos minutos. Al arrancar, la misma respuesta podía dar
+  `already in Time Mode from an earlier survey` para un receptor en modo de
+  navegación, con una duración de unos 380 millones de segundos. Los campos se
+  leen ahora en su sitio, y solo de una respuesta entera de 40 bytes. Un
+  LEA-6T o un LEA-M8T responde a TIM-SVIN y no se veía afectado. Reportado por
+  Dan Wiering.
+- **El estado del survey-in se espera hasta que llega, y entretanto no se
+  pierde nada más.** Un receptor responde a TIM-SVIN y NAV-SVIN con su
+  siguiente solución de navegación, hasta un segundo después de la pregunta, y
+  el firmware esperaba medio segundo: una pregunta en la primera mitad de un
+  segundo se quedaba sin respuesta, y el punto del segundo en que caen las
+  preguntas se mueve solo unos ms por segundo. Un LEA-M8T, al que solo se
+  pregunta TIM-SVIN, podía quedarse minutos sin respuesta — al arrancar, una
+  vez 242 s — y tras un `GR` en la placa del autor no recibió ninguna: tras 30
+  preguntas el firmware decía `no TIM-SVIN/NAV-SVIN response` y dejaba sin
+  vigilar el survey en curso. Y mientras una pregunta esperaba, al resto del
+  firmware solo pasaba el NMEA: un TIM-TP que llegaba entretanto se perdía, y
+  con él la corrección del diente de sierra — en un ZED-F9T, al que se
+  pregunta dos veces por segundo, durante todo el survey (`qErr=(wait)` en 583
+  de 587 líneas de estado). Las preguntas esperan ahora hasta 1,5 s, cada byte
+  leído entretanto pasa a los lectores de NMEA, TIM-TP e integridad, y la
+  siguiente pregunta va medio segundo después de una respuesta, para que la
+  tarea del GPS no se quede esperando. Visto en el LEA-M8T del autor y en el
+  registro de Dan Wiering.
+- **Los segundos de un survey siguen contando tras 65535.** El firmware los
+  guardaba en 16 bits, y `SVT` llega a 86400 s: pasadas 18,2 horas, el tiempo
+  de un survey en las pantallas y en `GI` volvía a empezar desde 0. Ahora se
+  guardan en 32 bits.
+- **Las primeras respuestas tras un survey-in nuevo ya no lo terminan con las
+  banderas del anterior.** Un receptor puede conservar los números de un
+  survey terminado a través de un reinicio, y sus primeras respuestas tras
+  enviar un survey nuevo podían llevarlos aún: `valid=1`, la duración y la
+  precisión antiguas. El monitor lo tomaría por el final del nuevo survey y
+  pararía, mientras el receptor seguiría con el survey-in en modo de
+  navegación. Esas banderas y esos números cuentan ahora solo cuando el nuevo
+  survey se ha visto en curso (activo, aún no válido), o cuando el NMEA desde
+  el inicio muestra Time Mode; tras 60 respuestas sin lo uno ni lo otro, el
+  firmware lo dice en la línea del receptor
+  `no new survey-in under way - only the last one's flags`. Encontrado en
+  simulación como primera explicación del informe de Dan Wiering, antes de dar
+  con el fallo de NAV-SVIN de arriba.
+- **Las casillas de sistemas del tuner muestran los sistemas propios del
+  módulo.** Con los sistemas dejados al módulo (`GNSS OFF`) la pestaña GNSS
+  marcaba solo GPS, usara el módulo lo que usara: el M8T del autor, con GPS y
+  QZSS, parecía tener solo GPS. Las casillas siguen ahora los sistemas que
+  según `GI` usa el módulo. Reportado por el autor.
+- **La línea de comandos ya no lee el USB del túnel GPS.** Con el túnel
+  abierto, en una placa sin Bluetooth y en una con USB y Bluetooth en
+  paralelo, la línea de comandos seguía leyendo el USB junto al túnel: podía
+  quitar bytes del flujo de u-center, y un CR entre ellos ejecutaba como
+  comando lo que venía antes, con su respuesta escrita en el flujo. Con los
+  dos puertos, las líneas del firmware — salvo el informe de cada segundo —
+  iban también al USB. Ahora la línea de comandos se aparta del USB mientras
+  el túnel está abierto, y con los dos puertos todo va solo al Bluetooth.
+  Encontrado al hacer `T 0`.
+- **Cerrar el túnel GPS ya no parece una pérdida del fix.** Con el túnel
+  abierto, las líneas del receptor van a u-center y el analizador no ve
+  ninguna, pero el temporizador de posición de 10 s del firmware seguía
+  corriendo: un túnel abierto más tiempo terminaba en
+  `GPS fix lost — auto-holdover engaged`, y el lazo seguía en holdover hasta
+  que el fix llevaba 10 s de vuelta. Con el túnel abierto hasta `T 0` ocurría
+  tras cada sesión. Ahora el temporizador vuelve a empezar al cerrarse el
+  túnel. Encontrado en el log del autor.
+- **Los PDF ya no enlazan con archivos del ordenador que los generó.** Las
+  líneas al principio de cada documento — sus otros idiomas, sus PDF, el
+  inicio del proyecto, el README, el changelog, el manual del tuner — apuntan
+  a los otros archivos por rutas relativas, y Chromium, al imprimir el PDF,
+  convertía cada una en una ruta completa en el ordenador donde se ejecutaba
+  (`file:///C:/Users/…`): para cualquier otro, esos enlaces no abrían nada.
+  `md2pdf.py` conserva ahora el texto de esas líneas y omite sus enlaces; los
+  enlaces web y los enlaces dentro de un documento se mantienen. A petición
+  del autor.
+
+### Cambiado (build 75)
+
+- **La pantalla de arranque del TFT nombra el receptor.** Su lista del
+  hardware decía `GPS   LEA timing (SVIN)` en todo build de temporización,
+  también con un ZED-F9T. Ahora da el nombre del receptor tal como empiezan
+  sus líneas — `GPS   ZED-F9T timing (SVIN)`, `GPS   u-blox 6 timing (SVIN)`
+  —, con `navigation` para uno que no acepta survey-in, `(SVIN off)` con
+  `SV 0` y `GPS   timing receiver (SVIN)` mientras el receptor no ha dicho qué
+  es. Reportado por Dan Wiering.
+- **La pestaña GNSS del tuner sigue un `GR` escrito en la caja de comandos.**
+  Hasta el build 74 solo seguía los reinicios iniciados con sus botones: un
+  `GR` escrito dejaba las líneas del receptor — qué es, qué informó, el
+  survey-in — fuera del registro de la pestaña, y la línea de estado no decía
+  nada de él. La primera línea del reinicio,
+  `GR: restarting the receiver, … start`, inicia ahora el registro y la espera
+  como los botones.
+- **El túnel GPS sigue abierto hasta `T 0`.** `T` se cerraba solo tras 300 s,
+  hiciera lo que hiciera u-center en ese momento. Ahora `T`, `T 1` o
+  `T <baud>` lo abren y `T 0` lo cierra: por Bluetooth, o escrito en el propio
+  túnel tras un segundo de pausa — la única vía en una placa cuya línea de
+  comandos está en el USB. Las tramas de u-center nunca empiezan por `T`, así
+  que su flujo nunca se retiene. `TUNNEL_TIMEOUT_SECS` ya no está en
+  `gpsdo_config.h`. A petición del autor.
+- **La animación de arranque es la del tuner, en la mitad de tiempo.** Las dos
+  ondas aparecen, se acercan mientras toman el verde del enganche y quedan
+  como un solo trazo — 4,5 s, donde el fundido, la convergencia, el halo y la
+  pausa duraban unos 9 s. Los créditos se quedan, y la lista de hardware que
+  sigue no cambia. A petición del autor.
+- **La pantalla de arranque del TFT lista cada sensor.** Una fila decía
+  `Sensors AHT/BMP/INA`, `[x]` si respondía cualquiera de ellos, y el LM75 no
+  tenía ninguna. Cada sensor del build — AHT10/20, BMP280, INA219, LM75 —
+  tiene ahora su propia fila, `[x]` si respondió y `[ ]` si no; la lista se
+  desplaza. A petición del autor.
+
+### Verificación (build 75)
+
+- `gpsrestart_test` (589 comprobaciones): sus receptores responden ahora a
+  TIM-SVIN y NAV-SVIN con su siguiente solución de navegación, NAV-SVIN en la
+  disposición de u-blox (pyubx2 tiene la misma), y envían un TIM-TP con el
+  NMEA de cada segundo. Escenarios nuevos siguen hasta el final el survey de
+  un ZED-F9T, uno con cada respuesta a tiempo y otro hasta el `SVT 86400` de
+  Dan, con sus segundos pasados los 65535, y reinician diez veces un LEA-M8T,
+  cada vez con sus preguntas en otro punto del segundo; durante un segundo
+  tras un cambio de `CFG-TMODE-MODE` un F9 responde con el resultado del
+  último survey, y otro confirma el survey tras MODE 0 y no inicia ninguno.
+  Con el firmware del build 74 fallan 39 de las comprobaciones: termina un
+  survey a `SVT 86400` en menos de 10 minutos, como en la placa de Dan, al
+  arrancar toma un ZED-F9T que navega por uno en Time Mode, renuncia a cinco
+  de los diez survey del LEA-M8T tras 30 preguntas y no lee ningún TIM-TP
+  durante los otros cinco. `svinboot_test` (42 comprobaciones) lee un TIM-SVIN
+  que llega 980 ms después de su pregunta y pasa cada byte leído entretanto, y
+  `tuner_gnss_test` lee la primera línea del reinicio como el tuner.
+- `gnssglue_test` (232 comprobaciones) prueba las señales con un ZED-F9T L1/L2
+  y uno L1/L5, cada uno con sus claves, que rechazan una petición con una
+  clave que no tienen y una banda sin su señal L1: leídas banda a banda,
+  escritas solo donde difieren, con la señal L1 de cada sistema conservada,
+  `GSIG OFF` y un `GR` devolviendo al receptor lo suyo, y nada a un M8T; y las
+  palabras de `GSIG` leídas de vuelta de cada lista que imprime `GI`.
+  `ubxmon_test` (66 comprobaciones) contrasta las dieciséis claves de señal y
+  sus bits con pyubx2, `tunnel_test` (31 comprobaciones) cierra el túnel con
+  `T 0` escrito en él, también a mano, y con nada más — `T 1`, una `T`
+  demasiado pronto, las tramas de u-center, una `T` y luego nada — y
+  `tuner_gnss_test` (71 comprobaciones) lee las listas de señales partidas en
+  dos líneas y ofrece solo las casillas que el módulo admite.
+- La pantalla de arranque se compiló para los dos paneles con los cuatro
+  sensores, y `-Wall -Wextra` no encuentra en los archivos cambiados nada que
+  no encontrara en los del build 74.
+- Los nueve PDF generados por `md2pdf.py` antes y después del cambio tienen
+  las mismas páginas con el mismo texto; los nuevos conservan sus enlaces web,
+  y cada manual sus 19 enlaces internos, y en ninguno queda un enlace `file:`.
+- Pasan los 27 conjuntos de pruebas de host, y `hostcheck.sh` compila limpias
+  las 20 configuraciones para el Cortex-M4.
+
+### Corregido (build 74)
+
+- **Tras un reinicio, el receptor se juzga por lo que dice después.** La
+  comprobación que decide si un receptor de tiempo conservó el Time Mode a
+  través de un reset — un `GR`, o la configuración tras un reinicio propio del
+  receptor (build 72) — miraba también las banderas de la tarea GPS, y la
+  tarea GPS no las refresca mientras ejecuta el reinicio: seguían diciendo
+  Time Mode desde antes del reset, hasta 10 s. Así,
+  `LEA-T: already in Time Mode (time-only fix) - not restarting it` siguió a
+  cada `GR` en el LEA-6T y el LEA-M8T de Jaroslaw el 25.11, aunque ambos
+  habían perdido el Time Mode que el firmware fija en su RAM
+  (`survey valid=0`): el M8T siguió navegando hasta el final de la captura,
+  con el ruido de fase del modo de navegación. La configuración tras un
+  reinicio propio del receptor podía acabar igual, y el ZED-F9T de Dan
+  imprimió la misma línea en su primer `GR` del 22.11 mientras hacía un
+  survey-in por su cuenta, que `GI` no mostraba. Ahora la comprobación toma el
+  Time Mode del NMEA solo de frases recibidas desde el reinicio, y vuelve a
+  pedir NAV-STATUS, hasta cuatro veces, mientras el receptor aún no tiene fix.
+  Reportado por Dan Wiering.
+- **Por fin se lee NAV-STATUS.** Todas las capturas hasta el 25.11 — LEA-6T,
+  LEA-M8T, NEO-6 y ZED-F9T, al arrancar y tras un `GR` — dicen
+  `no fix status`: la respuesta llega con la siguiente solución de navegación
+  del receptor, hasta un segundo después de la petición, y la comprobación le
+  daba 500 ms, contados desde justo después de que la petición del survey-in
+  se respondiera con la solución anterior. Ahora espera hasta 2 s y termina
+  con la respuesta. Al arrancar, eso trae también el fix solo de tiempo: un
+  receptor en Time Mode por una posición fijada en u-center, con las banderas
+  del survey-in bajadas, lo conserva en vez de recibir un survey-in encima,
+  como pretendía el build 72. El arranque tarda alrededor de medio segundo
+  más.
+- **Un `GR` después de cambiar `SVT` o `SVA` inicia un survey-in con ellos.**
+  Un receptor que conserva el Time Mode a través del reset — el ZED-F9T de Dan
+  lo hace — se quedaba con el survey-in que tenía, fueran cuales fueran los
+  límites desde entonces: `SVT 86400` y un `GR` no le dieron un survey-in de
+  24 horas, aunque `SVT` y `SVA` responden «GR restarts the receiver and
+  starts one». El firmware guarda ahora los límites en que se apoya el Time
+  Mode del receptor — los del último survey-in que inició, o los vigentes al
+  arrancar — y un `GR` después de que cambie cualquiera de ellos inicia un
+  survey-in con los nuevos y lo dice:
+  `SVT / SVA have changed - a new survey-in to them`. A un F9 se le saca antes
+  del Time Mode (`CFG-TMODE-MODE` 0): no se sabe si un `CFG-VALSET` que deja
+  el modo en survey-in inicia uno nuevo. Un reinicio propio del receptor no lo
+  hace: su Time Mode se conserva y los nuevos límites esperan al siguiente
+  `GR`. Lo dice la respuesta de `GR`, y también la ayuda del tuner, su pestaña
+  GNSS y su pregunta antes del reinicio. Reportado por Dan Wiering.
+
+### Cambiado (build 74)
+
+- **El TFT dice para qué es un holdover automático.** Hasta el build 73 su
+  barra de estado decía `HOLDOVER (fix lost)` en todo holdover automático —
+  también durante un `GR`, mientras la consola hablaba del reinicio del
+  receptor. Ahora nombra la causa: `HOLDOVER (fix lost)`;
+  `HOLDOVER (1PPS lost)`, con fix pero sin pulso durante 10 s;
+  `HOLDOVER (integrity)`, un fallo de integridad GNSS elegido con `GI`;
+  `HOLDOVER (GNSS restart)` mientras el receptor se reinicia o se configura de
+  nuevo; y `HOLDOVER (fix back)` durante los 10 s de referencia limpia que lo
+  terminan. Durante un reinicio la barra no lleva ` SURVEY` (` SV` en el panel
+  de 320×240): no hay survey-in en marcha, y en el panel pequeño tampoco hay
+  sitio.
+- **Las líneas del receptor llevan su nombre.** Las líneas del firmware sobre
+  el survey-in y el Time Mode del receptor empezaban por `LEA-T:` en todo
+  receptor, también en un ZED-F9T. Ahora empiezan con el nombre del receptor
+  tal como lo da `MON-VER`, sin el número de variante — `LEA-M8T:`,
+  `ZED-F9T:`, `NEO-M8N:` —, o con su generación cuando no nombra el modelo,
+  como un u-blox 6 (`u-blox 6:`), y con `GPS:` mientras no ha dicho qué es. La
+  pestaña GNSS del tuner las sigue durante un reinicio, igual que `LEA-T:` de
+  un firmware anterior.
+
+### Verificación (build 74)
+
+- El receptor simulado de `gpsrestart_test` responde a NAV-STATUS 900 ms
+  después de la petición, como los receptores del 25.11, envía en Time Mode un
+  GGA con fix y HDOP 99,99, y puede conservar el Time Mode a través de un
+  reset, con un `CFG-VALSET` de F9 que no cambia nada cuando el survey-in
+  llega a uno que ya está en él — la peor de las dos lecturas. Escenarios
+  nuevos: un `GR` con las banderas de la tarea GPS en Time Mode en un LEA-6T y
+  en un LEA-M8T que vuelven navegando; uno cuyo NAV-STATUS no llega nunca; el
+  ZED-F9T de Dan a través de cuatro `GR` (los límites sin cambios, `SVT`
+  cambiado y devuelto, `SVT` cambiado, su survey-in en curso); y un ZED-F9T
+  que se reinicia solo con `SVT` cambiado. `lost_uptime` empieza ahora también
+  con las banderas en Time Mode. Con el firmware del build 73 fallan
+  22 comprobaciones, como en las capturas — `no fix status`, luego
+  `already in Time Mode` y ningún survey-in; con el build 74 pasan las 548.
+- `svinboot_test`: un NAV-STATUS que llega 950 ms o 1,8 s después de la
+  petición se lee, pasados 2 s no; al arrancar, banderas del survey-in bajadas
+  y un fix solo de tiempo un segundo después de la respuesta del survey-in: el
+  Time Mode se conserva. 39 comprobaciones, 4 de las cuales fallan con el
+  firmware del build 73.
+- `holdover_test` comprueba la causa que recibe el TFT en cada holdover — el
+  pulso, el fix, un fallo de `GI`, un `GR` y los 10 s de la vuelta:
+  158 comprobaciones, 14 de las cuales fallan con el firmware del build 73,
+  que no la da. `gpsrestart_test` comprueba el nombre del receptor en sus
+  escenarios — `LEA-M8T:`, `u-blox 6:`, `ZED-F9T:`, `GPS:` sin respuesta a
+  `MON-VER` — y que no quede ningún `LEA-T:`: en total 552 comprobaciones, 57
+  de las cuales fallan con el firmware del build 73. `tuner_gnss_test`
+  reconoce los nombres como el tuner (43 comprobaciones), y `redact_test` los
+  deja como están.
+- Pasan los 27 conjuntos de pruebas de host, y `hostcheck.sh` compila limpias
+  las 20 configuraciones para el Cortex-M4.
 
 ### Añadido (build 73)
 

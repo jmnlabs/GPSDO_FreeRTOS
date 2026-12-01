@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_span.cpp  —  two EFC spans, two calibrations, one jumper on PB14
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  *
  * See gpsdo_span.h for what this is for. This file is the state machine; the
  * arithmetic that matters is span_map(), and the reasoning for it is there.

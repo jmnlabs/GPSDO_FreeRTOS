@@ -1,7 +1,7 @@
 /**
  * gpsdo_config.h — Compile-time configuration
  *
- * Part of GPSDO v1.10.73rt
+ * Part of GPSDO v1.10.77rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -554,7 +554,6 @@ extern "C" {
 /* ── Timing ──────────────────────────────────────────────────────────── */
 #define OCXO_WARMUP_SECS    300u
 #define OCXO_CALIB_SECS      60u
-#define TUNNEL_TIMEOUT_SECS 300u
 #define POS_LOST_TIMEOUT_MS 10000u   /* ms without position fix before clearing pos_valid */
 #define PICDIV_ARM_MS       1001u
 

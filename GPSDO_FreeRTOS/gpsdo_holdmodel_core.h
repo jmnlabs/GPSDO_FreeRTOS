@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_holdmodel_core.h — the holdover model, hardware-independent part
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  *
  * WHAT IT IS FOR
  * --------------

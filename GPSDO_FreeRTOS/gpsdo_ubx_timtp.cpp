@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_ubx_timtp.cpp — UBX-TIM-TP sawtooth (quantization-error) correction
  *
- * Part of GPSDO v1.08.63rt
+ * Part of GPSDO v1.10.77rt
  *
  * u-blox timing receivers generate the 1PPS by dividing an internal
  * oscillator, so each pulse lands on a clock edge — up to one clock period
@@ -43,6 +43,9 @@ volatile bool     g_qerr_valid    = false;   /* a fresh qErr has been seen    */
 volatile float    g_qerr_ns       = 0.0f;    /* latest qErr [ns]              */
 volatile uint32_t g_qerr_count    = 0;       /* total TIM-TP frames parsed    */
 volatile uint32_t g_qerr_last_ms  = 0;       /* millis() of last valid frame  */
+volatile uint8_t  g_pvt_numsv = 0;   /* NAV-PVT numSV, the satellites used (build 76) */
+volatile uint32_t g_pvt_ms    = 0;   /* millis() of the last NAV-PVT                  */
+static uint8_t    s_pvt_sv;          /* its byte 23, kept until the checksum is good  */
 volatile uint8_t  g_qerr_flags    = 0;       /* raw flags byte (offset 14)    */
 volatile uint32_t g_qerr_paired   = 0;      /* paired lookups that matched   */
 volatile uint32_t g_qerr_unpaired = 0;      /* paired lookups that did not   */
@@ -129,6 +132,7 @@ void ubx_timtp_feed(uint8_t b)
             s_idx < UBX_TIMTP_LEN) {
             s_buf[s_idx] = b;
         }
+        if (s_class == 0x01 && s_id == 0x07 && s_idx == 23u) s_pvt_sv = b;   /* NAV-PVT numSV */
         if (++s_idx >= s_len) s_state = U_CKA;
         break;
 
@@ -138,7 +142,7 @@ void ubx_timtp_feed(uint8_t b)
         break;
 
     case U_CKB:
-        /* frame complete — verify checksum, then act only on TIM-TP */
+        /* frame complete — verify checksum, then act on TIM-TP (NAV-PVT below) */
         if (s_rx_cka == s_cka && b == s_ckb &&
             s_class == 0x0D && s_id == 0x01 && s_len == UBX_TIMTP_LEN) {
             /* qErr = signed 32-bit little-endian at offset 8, picoseconds */
@@ -161,6 +165,13 @@ void ubx_timtp_feed(uint8_t b)
             g_qerr_valid   = true;
             g_qerr_count++;
             g_qerr_last_ms = millis();
+        }
+        /* NAV-PVT (build 76): its numSV only - GGA's count stops at 12 on a
+         * u-blox, this one does not. */
+        if (s_rx_cka == s_cka && b == s_ckb && s_class == 0x01 && s_id == 0x07 &&
+            s_len >= 24u) {
+            g_pvt_numsv = s_pvt_sv;
+            g_pvt_ms    = millis();
         }
         s_state = U_SYNC1;
         break;

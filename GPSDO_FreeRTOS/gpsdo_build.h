@@ -1,7 +1,7 @@
 /*
  * gpsdo_build.h — which binary is actually running?
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  *
  * WHY THIS EXISTS
  * ---------------

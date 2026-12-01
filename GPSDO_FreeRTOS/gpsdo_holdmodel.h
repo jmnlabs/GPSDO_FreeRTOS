@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_holdmodel.h — holdover steered by a learned model (build 72)
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  *
  * The firmware side of gpsdo_holdmodel_core.h: it feeds the model one 60 s
  * block at a time from the control task while algorithms 10-13 hold lock,

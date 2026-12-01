@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_flash_ring.h  —  wear-levelled ring buffer for live + settings data
  *
- * Part of GPSDO v1.08.65rt
+ * Part of GPSDO v1.10.77rt
  *
  * Purpose
  * -------

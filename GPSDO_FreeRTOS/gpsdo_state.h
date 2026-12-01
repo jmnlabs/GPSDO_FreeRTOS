@@ -1,7 +1,7 @@
 /**
  * gpsdo_state.h — Shared application state and FreeRTOS handles
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -278,14 +278,29 @@ extern volatile bool     g_warmup_enable;    /* WU 0/1, saved via ES FLAGS */
 extern volatile bool     g_splash_enable;    /* SPL 0/1, saved via ES FLAGS */
 extern volatile uint16_t g_warmup_remaining; /* seconds left in warmup     */
 
+/* Why the holdover is automatic, for the TFT's status bar (build 74). The
+ * holdover step of vControlTask writes it every tick; vDisplayTask reads it
+ * while gCtrl.holdover_auto is set. A restart of the receiver under way (GR,
+ * or the set-up after a restart of its own) comes first, then a GNSS
+ * integrity fault (GI), then a lost fix, then a lost pulse; with all of them
+ * back the holdover lasts the 10 s the returning run needs. Up to build 73
+ * the bar said "fix lost" for every one of them. */
+#define HOLD_WHY_FIX   0u    /* no fix                            "fix lost"     */
+#define HOLD_WHY_PPS   1u    /* a fix, but no 1PPS                "1PPS lost"    */
+#define HOLD_WHY_GR    2u    /* the receiver restarting           "GNSS restart" */
+#define HOLD_WHY_GI    3u    /* a GNSS integrity fault (GI)       "integrity"    */
+#define HOLD_WHY_BACK  4u    /* all back: the 10 s returning run  "fix back"     */
+extern volatile uint8_t  g_hold_why;         /* HOLD_WHY_*                  */
+
 /* Survey-in progress — shown on displays during LEA-T Time Mode survey-in.
  * g_svin_dur counts elapsed seconds; g_svin_acc_m is the current accuracy in
  * metres (sqrt of TIM-SVIN meanV variance), both for the display. */
 extern volatile bool     g_svin_active;      /* true while survey-in running */
 extern volatile bool     g_svin_background;  /* survey outlived our monitor, receiver still at it */
 extern volatile bool     g_svin_pending;     /* true = vGpsTask must poll svin */
-extern volatile uint16_t g_svin_dur;         /* elapsed survey-in seconds    */
+extern volatile uint32_t g_svin_dur;         /* elapsed s, 32 bits (build 75) */
 extern volatile uint16_t g_svin_acc_m;       /* current mean 3D accuracy [m] */
+extern volatile uint32_t g_svin_now_mm;      /* the same in mm (build 77)      */
 
 /* ---- LTIC (Lars TIC) phase data --------------------------------------- */
 /* Written by SensorTask (ADC read + discharge under task context),        */

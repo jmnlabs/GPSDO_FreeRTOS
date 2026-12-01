@@ -1,7 +1,7 @@
 /**
  * gpsdo_control.cpp — vControlTask — OCXO control loop
  *
- * Part of GPSDO v1.09.72rt
+ * Part of GPSDO v1.10.77rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -54,6 +54,7 @@ volatile bool     g_test_mode       = false;   /* TEST (build 72): see gpsdo_sta
 volatile uint8_t  g_calib_kind      = CALIB_NONE;
 volatile uint16_t g_calib_remaining = 0;
 volatile bool     g_warmup_active    = false;
+volatile uint8_t  g_hold_why         = HOLD_WHY_FIX;   /* build 74: see gpsdo_state.h */
 volatile bool     g_warmup_enable    = true;   /* WU 0/1, saved via ES FLAGS */
 volatile bool     g_splash_enable    = true;   /* SPL 0/1, saved via ES FLAGS */
 volatile uint16_t g_warmup_remaining = 0;
@@ -65,8 +66,9 @@ volatile bool     g_svin_active = false;
  * reports Time Mode (the survey's real completion signal). */
 volatile bool     g_svin_background = false;
 volatile bool     g_svin_pending = false;
-volatile uint16_t g_svin_dur    = 0;
+volatile uint32_t g_svin_dur    = 0;   /* 32 bits (build 75): SVT to 86400 s */
 volatile uint16_t g_svin_acc_m  = 0;
+volatile uint32_t g_svin_now_mm = 0;   /* the same in mm, for the TFT below a metre (build 77) */
 
 /* ----------------------------------------------------------------------
  * Automatic timezone from GPS position (TO A command)
@@ -1521,6 +1523,10 @@ void vControlTask(void *pvParameters)
              * once the restart is over. */
             const bool gr = gnss_restart_busy();
             bool ref_ok = cur_fix && pps_ok && gi == 0u && !gr;
+            /* What the TFT says an automatic holdover is for (build 74): read
+             * by it only while one is on, so set on every tick. */
+            g_hold_why = gr ? HOLD_WHY_GR : gi != 0u ? HOLD_WHY_GI : !cur_fix ? HOLD_WHY_FIX
+                       : !pps_ok ? HOLD_WHY_PPS : HOLD_WHY_BACK;
             bool have_flags = false, hold = false, auto_ho = false;
             if (xSemaphoreTake(xCtrlMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
                 hold    = gCtrl.holdover_mode;

@@ -1,7 +1,7 @@
 /**
  * gpsdo_tz.h — Timezone resolution: POSIX TZ rules, named zones, EU auto
  *
- * Part of GPSDO v1.07.57rt
+ * Part of GPSDO v1.10.77rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  *

@@ -48,7 +48,7 @@ połączeniu odczytuje wersję z płytki i porównuje:
 **Zgodność** — pasek stanu pokazuje całą tożsamość płytki, na ile ją podała:
 
 ```
-connected — firmware v1.10.73rt  2026-11-22 10:59  CRC 6BF4FFFE
+connected — firmware v1.10.77rt  2026-12-01 10:59  CRC 6BF4FFFE
 ```
 
 Te trzy fakty odpowiadają na różne pytania. **Wersja** mówi, jakim protokołem
@@ -78,7 +78,7 @@ nigdy nie widziała. Używaj pary, która przyszła razem.
 | **PID algo 3-9** | Strona dla każdego algorytmu, wybieranego u góry jak na zakładce LTIC (build 72), z jego nazwą, kilkoma słowami o tym, co robi, i tylko jego ustawieniami: Kp / Ki / Kd / I_LIMIT dla 3-7, I_LIMIT i `BC` / `BS` mieszania dla 8, I_LIMIT i `NS` dla 9. To, co płytka podała przy połączeniu, wypełnia pola przy wyborze algorytmu |
 | **LTIC (algo 10-13)** | Strona dla każdego algorytmu, wybieranego u góry (build 72). 10: PID per stan trójstopniowej pętli fazowej, kalibracja detektora oraz okno uśredniania członu tłumiącego (`FAD` / `FAL`, per stan); 11: parametry ciągłej pętli PI (`LG`, `LD`, `LTC`, …); 12: dwa skalary (`MG`, `MR`) i jedenaście limitów fazy per poziom; 13: `KR`, `KQ`, `KT`, `KC` i `KF` filtra Kalmana oraz to, co mówi `KL`. Wybór strony niczego nie wysyła i idzie za płytką, gdy ta zmieni algorytm; **Make active** wysyła `LA`, po pytaniu |
 | **Calibration** | Stałe detektora (`LNV`, `LZO`, `LRN`, `LCV`, `LAT`, `LIV`, `LPOL`): Read (`LL`), Save (`ES LTIC`). Pod nimi, tylko do odczytu (build 72), zworka zakresu EFC tak, jak podaje ją `SPAN`: położenie, w którym jest, i dla FULL i REDUCED to, co zmierzył tam `CT` — K w mHz/LSB i w LSB/Hz oraz punkt zerowy — z ich stosunkiem i parą kodów; odczytywane przy połączeniu i ponownie po komunikacie `SPAN:` albo po zakończeniu `CT` |
-| **GNSS** | Odbiornik i jego survey-in (build 72): systemy, maski, opóźnienia, usterki, które uruchamiają holdover, `SV` / `SVT` / `SVA`; **Send and restart**; to, co mówi moduł |
+| **GNSS** | Odbiornik i jego survey-in (build 72): systemy, sygnały (build 75), maski, opóźnienia, usterki, które uruchamiają holdover, `SV` / `SVT` / `SVA`; **Send and restart**; to, co mówi moduł |
 | **Raw monitor** | Wszystko, co wysyła płytka, bez parsowania |
 | **Help** | Pełny wykaz komend firmware |
 
@@ -119,6 +119,18 @@ i ustawienia survey-in (`SV`, `SVT`, `SVA`). Pole *module's own* albo
 firmware'u z buildu 72 lub nowszego (wydanego jako v1.10); starszy odpowiada
 `Unknown command` i zakładka to sygnalizuje.
 
+Przy systemach zostawionych modułowi (*module's own*) ich pola pokazują te,
+których moduł używa, tak jak zgłasza je `GI` (build 75; wcześniej sam GPS).
+**Signals** (build 75) ma wiersz na każdy system: jego sygnał L1, zawsze
+włączony, i pole na każdy z pozostałych sygnałów — L2C, L5, E5a, E5b, B2, B2a,
+L1S QZSS — otwarte tylko wtedy, gdy moduł ma ten sygnał. SBAS (build 76) nie ma
+zachowywanego L1: jego L1CA to pole jak L1S QZSS, wysyłane tylko po
+zaznaczeniu — moduł czasowy ma SBAS fabrycznie wyłączony. Moduł, który nie
+zgłasza żadnego (u-blox 6, 7 albo 8 albo płytka sprzed builda 75), zostawia je
+wszystkie zamknięte. *module's own* wysyła tam `GSIG OFF`; w przeciwnym razie
+pola idą jako `GSIG`, np. `GSIG GPS_L2C,GAL_E5B` (instrukcja, 4.8). Zmiana
+sygnałów restartuje śledzenie w module.
+
 Zakładka wypełnia się sama z raportu, który drukuje `GI`: przy połączeniu, po
 **Read** i po restarcie. **Send and restart** pokazuje, co wyśle — tylko
 ustawienia różniące się od tych, które ma płytka, bo każde zapisuje się na
@@ -128,9 +140,11 @@ i wraca po kilku sekundach, **Warm start** zapomina efemerydy, **Cold start**
 zapomina wszystko (to zalecenie u-bloksa po wyłączeniu któregoś systemu). Pętla
 jest w holdoverze, dopóki moduł nie wróci; jest on konfigurowany od nowa jak
 przy starcie i rozpoczyna się nowy survey-in z limitami z zakładki, w trybie
-nawigacyjnym aż do jego końca. **Restart only** restartuje moduł, niczego nie
-wysyłając. Linia stanu podaje, kiedy moduł wrócił, a to, co płytka mówiła
-w międzyczasie, jest pod raportem.
+nawigacyjnym aż do jego końca — chyba że moduł zachował Time Mode przez restart,
+a limity się nie zmieniły (build 74). **Restart only** restartuje moduł, niczego
+nie wysyłając. Linia stanu podaje, kiedy moduł wrócił, a to, co płytka mówiła
+w międzyczasie, jest pod raportem. Tak samo śledzony jest `GR` wpisany w polu
+komend (build 75; wcześniej tylko restarty z zakładki).
 
 Gdy płytka stwierdzi, że moduł sam stracił ustawienia, i skonfiguruje go od nowa
 (build 72, instrukcja 4.8), zakładka śledzi to tak jak restart: linia stanu

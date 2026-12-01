@@ -21,7 +21,33 @@ port lineage. Build 56, the first to carry its number, spelled it
 
 ---
 
-## [v1.10] — released 2026-11-24 (build 73)
+## [v1.10] — released 2026-12-01 (build 77) · build 73 released 2026-11-24
+
+Build 75, `GPSDO v1.10.75rt`, follows the survey-in to its end. The firmware
+read the fields of a ZED-F9T's NAV-SVIN message 4 bytes off, so any answer that
+came in time looked like a finished survey: minutes after a `GR` the firmware
+stopped following the survey while the receiver went on surveying in navigation
+mode, and at boot it could take a navigating receiver for one in Time Mode.
+Found by Dan Wiering. It also gave the survey's status, which comes with the
+receiver's next navigation solution, only half a second: after a `GR` a LEA-M8T
+could go unanswered until the firmware gave up on its survey, and a TIM-TP that
+came while it waited was lost, with its sawtooth correction. A survey's seconds
+no longer wrap at 65535, the first answers after a new survey can no longer end
+it with the last one's flags, the TFT's boot screen names the receiver, and the
+tuner's GNSS tab follows a `GR` typed in the command box as well. At the
+author's request it also adds the signals of a ZED-F9 (`GSIG`), each one on its
+own, on the console and on the tuner's GNSS tab, keeps the GPS tunnel open until
+`T 0`, plays the tuner's boot animation in half the time and gives each sensor a
+row on the TFT's boot screen. Not released yet.
+
+Build 74, `GPSDO v1.10.74rt`, fixes v1.10's check after a receiver restart:
+after a `GR`, and after the set-up of a receiver that had restarted by itself, a
+LEA-6T or LEA-M8T that came back navigating was taken for one in Time Mode and
+got no survey-in. The check now reads the receiver's NAV-STATUS, which it never
+managed in time before, and a `GR` after `SVT` or `SVA` have changed starts a
+survey even on a receiver that kept Time Mode, as a ZED-F9T does. The TFT's
+status bar names what started an automatic holdover, and the receiver's lines
+start with its name instead of `LEA-T:`. Build 74 ran on test boards only.
 
 Build 73, `GPSDO v1.10.73rt`, carries the work of build 72 as v1.10. Build 72
 ran on test boards as `GPSDO v1.09.72rt`; v1.09 was never released. Build 73
@@ -44,6 +70,307 @@ rows and a dark theme on Windows 10. A receiver that loses its settings by
 itself is set up again, a survey-in goes only to a receiver that takes one, in
 its own generation's message, and the receiver is found at each standard rate by
 its own data.
+
+### Changed (build 77)
+
+- **The TFT shows a survey's accuracy in millimetres below a metre.** The
+  banner rounded it to whole metres, so a long survey that had come down to a
+  few centimetres read `Survey 76020s +/-0m`; below a metre it now reads, say,
+  `Survey 76020s +/-67mm`. The 16- and 20-column displays keep whole metres:
+  they have no room. Asked for by the author.
+
+### Verification (build 77)
+
+- All configurations compile clean in the host check; all 27 host suites pass.
+
+### Fixed (build 76)
+
+- **GSIG no longer switches SBAS on.** Each system's L1 signal stays on with
+  whatever GSIG asks for, and build 75 counted SBAS L1C/A among them, so any
+  GSIG setting turned SBAS on — on a ZED-F9T too, which comes with it off.
+  SBAS L1C/A and QZSS L1S, which augment the others, are now sent only when
+  named, and otherwise stay as the receiver has them. Reported by Dan Wiering.
+- **A refused GSIG shows what reached the board.** Under the list of names it
+  now prints the argument as received, any byte outside plain ASCII written as
+  `\xNN` — a quote copied from a mail, say. Reported by Dan Wiering.
+- **The tuner's GNSS tab no longer keeps SBAS L1C/A.** Its signal boxes showed
+  SBAS L1C/A as an L1 that is always on; it is now a box like QZSS L1S, sent
+  only when ticked, and the tab sends `SBAS_L1CA` when it is. Reported by Dan
+  Wiering.
+- **GI no longer gives a survey 0.000 m before the receiver has said
+  anything.** Right after `GR` the survey line read `surveying, 0 s, 0.000 m`,
+  which looks like a perfect accuracy; until the first NAV-SVIN it now says
+  `no accuracy from the receiver yet`. Reported by Dan Wiering.
+
+### Changed (build 76)
+
+- **The satellite count goes past 12 on a u-blox.** GGA's satellites-used
+  field stops at 12 on a u-blox receiver — NMEA's old 00-12 — while an M8T or
+  an F9T often uses far more. The receiver now sends UBX-NAV-PVT as well,
+  whose count has no such limit, and when GGA says 12 the displays and the
+  status line show NAV-PVT's number, if it is under 3 s old. With fewer
+  satellites, or with a receiver that has no NAV-PVT (a u-blox 6, another
+  make), GGA's own number stays, so a lost antenna still shows 0 at once.
+  Asked for by Dan Wiering.
+
+### Verification (build 76)
+
+- All configurations compile clean in the host check; all 27 host suites pass.
+
+### Added (build 75)
+
+- **The signals of a ZED-F9 (`GSIG`), each one on its own.** `GNSS` chooses
+  the constellations; an F9 also tracks each one's signals in two bands, and
+  they could not be chosen. `GSIG L1` keeps every system's L1 signal alone,
+  `GSIG L1L2` adds the L2 band — GPS and QZSS L2C, Galileo E5b, BeiDou B2I,
+  GLONASS L2OF — and `GSIG L1L5` the L5 band of an L1/L5 F9; signals can also
+  be named one by one, as `GI` lists them (`GSIG GPS L2C, GAL E5B`), QZSS L1S
+  among them. Every system's L1 signal is always kept. The firmware reads
+  which per-signal keys the receiver has, a band at a time, writes only those,
+  and writes nothing when nothing differs: any change resets the receiver's
+  GNSS subsystem. `GSIG OFF` gives it back what it had. `GI` shows the
+  setting, what the receiver runs and what it has but runs not. The setting is
+  saved with the receiver group (`ES GNSS`; the settings block grows from 428
+  to 432 bytes) and sent again at every boot and after a `GR`; a u-blox 6, 7
+  or 8, which has no such keys, is sent none. The tuner's GNSS tab has a box
+  for each signal, open only when the module has it. Asked for by the author.
+
+### Fixed (build 75)
+
+- **A ZED-F9T's survey-in is read where its message has it.** NAV-SVIN, the
+  survey status a ZED-F9T reports, starts with a version byte and three
+  reserved bytes, and the firmware read it as if they were not there: it took
+  the time of week for the survey's duration, part of the mean position for
+  its accuracy, and the low byte of the observation count — hardly ever 0 —
+  for `valid`. Most answers came with the receiver's next navigation solution,
+  after the firmware had stopped waiting, and TIM-SVIN's were read instead, so
+  the survey's lines looked right. The first NAV-SVIN answer that came in time
+  ended the survey (`survey-in complete (valid flag)`) while the receiver went
+  on surveying in navigation mode, and `GI` said
+  `now: no survey under way - navigation mode`: a survey to `SVT 86400` ended
+  minutes in. At boot the same answer could give
+  `already in Time Mode from an earlier survey` for a receiver in navigation
+  mode, with a duration of some 380 million seconds. The fields are now read
+  at their places, and only from a whole answer of 40 bytes. A LEA-6T or
+  LEA-M8T answers TIM-SVIN and was not affected. Reported by Dan Wiering.
+- **The survey-in's status is waited for until it comes, and nothing else is
+  lost meanwhile.** A receiver answers TIM-SVIN and NAV-SVIN with its next
+  navigation solution, up to a second after the poll, and the firmware waited
+  half a second: a poll in the first half of a second went unanswered, and the
+  point of the second the polls fall at moves only a few ms a second. A
+  LEA-M8T, asked for TIM-SVIN alone, could go unanswered for minutes — at boot
+  once for 242 s — and after a `GR` on the author's board it was not answered
+  once: after 30 polls the firmware said `no TIM-SVIN/NAV-SVIN response` and
+  left the survey under way unwatched. And while a poll waited, only NMEA went
+  on to the rest of the firmware: a TIM-TP that came meanwhile was lost, and
+  with it the sawtooth correction — on a ZED-F9T, asked twice a second, for
+  the whole survey (`qErr=(wait)` in 583 of 587 status lines). The polls now
+  wait up to 1.5 s, every byte read meanwhile goes on to the NMEA, TIM-TP and
+  integrity readers, and the next poll follows half a second after an answer,
+  so that the GPS task is not kept waiting. Seen on the author's LEA-M8T and
+  in Dan Wiering's log.
+- **A survey's seconds go on past 65535.** The firmware kept them in 16 bits,
+  and `SVT` goes up to 86400 s: past 18.2 hours a survey's time on the
+  displays and in `GI` began again from 0. They are kept in 32 bits now.
+- **The first answers after a new survey-in no longer end it with the last
+  one's flags.** A receiver can keep a finished survey's numbers through a
+  restart, and its first answers after a new survey was sent could still carry
+  them: `valid=1`, the old duration and accuracy. The monitor would take that
+  for the end of the new survey and stop, the receiver surveying on in
+  navigation mode. Those flags and numbers now count only once the new survey
+  has been seen running (active, not yet valid), or the NMEA since the start
+  shows Time Mode; after 60 answers with neither, the firmware says so, in the
+  receiver's line `no new survey-in under way - only the last one's flags`.
+  Found in simulation as a first explanation of Dan Wiering's report, before
+  the NAV-SVIN fault above was found.
+- **The tuner's systems boxes show the module's own systems.** With the
+  systems left to the module (`GNSS OFF`) the GNSS tab ticked GPS alone,
+  whatever the module used: the author's M8T, on GPS and QZSS, looked as if it
+  had GPS only. The boxes now follow the systems `GI` says the module uses.
+  Reported by the author.
+- **The command line no longer reads the GPS tunnel's USB.** While the tunnel
+  was open, on a board without Bluetooth and on one with USB and Bluetooth in
+  parallel, the command line went on reading USB beside the tunnel: it could
+  take bytes out of u-center's stream, and a CR among them ran what came
+  before it as a command, with its answer written into the stream. With both
+  ports, the firmware's lines — the 1 Hz report aside — went to USB as well.
+  The command line now stands back from USB while the tunnel is open, and with
+  both ports everything goes to Bluetooth alone. Found while making `T 0`.
+- **Closing the GPS tunnel no longer looks like a lost fix.** While the tunnel
+  is open the receiver's lines go to u-center and the parser sees none of
+  them, but the firmware's 10 s position timer went on running: a tunnel open
+  for longer than that ended in `GPS fix lost — auto-holdover engaged`, and
+  the loop held over until the fix had been back for 10 s. With the tunnel
+  open until `T 0` it came after every session. The timer now starts again
+  when the tunnel closes. Found in the author's log.
+- **The PDFs no longer link to files on the computer that made them.** The
+  lines at the top of each document — its other languages, its PDFs, the
+  project home, the README, the changelog, the tuner's manual — point to the
+  other files by relative paths, and Chromium, printing the PDF, turned each
+  into a full path on the computer it ran on (`file:///C:/Users/…`): for
+  anyone else those links opened nothing. `md2pdf.py` now keeps the lines'
+  text and leaves out their links; web links and the links within a document
+  stay. Asked for by the author.
+
+### Changed (build 75)
+
+- **The TFT's boot screen names the receiver.** Its list of the hardware said
+  `GPS   LEA timing (SVIN)` in every timing build, a ZED-F9T's too. It now
+  gives the receiver's name as its lines begin —
+  `GPS   ZED-F9T timing (SVIN)`, `GPS   u-blox 6 timing (SVIN)` — with
+  `navigation` for one that takes no survey-in, `(SVIN off)` with `SV 0`, and
+  `GPS   timing receiver (SVIN)` while the receiver has not said what it is.
+  Reported by Dan Wiering.
+- **The tuner's GNSS tab follows a `GR` typed in the command box.** Up to
+  build 74 it followed only the restarts started from its buttons: a typed
+  `GR` left the receiver's lines — what it is, what it reported, the survey —
+  out of the tab's log, and the status line said nothing of it. The restart's
+  first line, `GR: restarting the receiver, … start`, now starts the log and
+  the watch as the buttons do.
+- **The GPS tunnel stays open until `T 0`.** `T` closed by itself after 300 s,
+  whatever u-center was doing then. `T`, `T 1` or `T <baud>` now open it and
+  `T 0` closes it: over Bluetooth, or typed into the tunnel itself after a
+  second's pause — the only way on a board whose command line is on USB.
+  u-center's frames never start with a `T`, so its stream is never held.
+  `TUNNEL_TIMEOUT_SECS` is gone from `gpsdo_config.h`. Asked for by the
+  author.
+- **The boot animation is the tuner's, in half the time.** The two waves fade
+  in, close on each other while they turn the lock's green and hold as one
+  trace — 4.5 s, where the fade, the convergence, the halo and the hold took
+  about 9 s. The credits stay, and the hardware list after it is unchanged.
+  Asked for by the author.
+- **The TFT's boot screen lists each sensor.** One row said
+  `Sensors AHT/BMP/INA`, `[x]` when any of them answered, and the LM75 had
+  none. Each sensor the build has — AHT10/20, BMP280, INA219, LM75 — now has a
+  row of its own, `[x]` when it answered and `[ ]` when it did not; the list
+  scrolls. Asked for by the author.
+
+### Verification (build 75)
+
+- `gpsrestart_test` (589 checks): its receivers now answer TIM-SVIN and
+  NAV-SVIN with their next navigation solution, NAV-SVIN in u-blox's layout
+  (pyubx2 has the same), and send a TIM-TP with every second's NMEA. New
+  scenarios follow a ZED-F9T's survey to its end, one with every answer in
+  time, one to Dan's `SVT 86400` with its seconds past 65535, and restart a
+  LEA-M8T ten times, its polls at another point of the second each time; for a
+  second after a change of `CFG-TMODE-MODE` an F9 answers with the last
+  survey's result, and one more ACKs the survey after MODE 0 and starts none.
+  On build 74's firmware 39 of the checks fail: it ends a survey to
+  `SVT 86400` within 10 minutes, as on Dan's board, takes a navigating ZED-F9T
+  for one in Time Mode at boot, gives up on five of the LEA-M8T's ten surveys
+  after 30 polls and reads no TIM-TP during the other five. `svinboot_test`
+  (42 checks) reads a TIM-SVIN that comes 980 ms after its poll and passes on
+  every byte read meanwhile, and `tuner_gnss_test` reads the restart's first
+  line as the tuner does.
+- `gnssglue_test` (232 checks) runs the signals against an L1/L2 ZED-F9T and
+  an L1/L5 one, each with its own keys, which refuse a request with a key they
+  do not have and a band without its L1 signal: read a band at a time, written
+  only where they differ, each system's L1 signal kept, `GSIG OFF` and a `GR`
+  giving the receiver its own back, and nothing to an M8T; and `GSIG`'s words
+  read back from every list `GI` prints. `ubxmon_test` (66 checks) holds the
+  sixteen per-signal keys and their bits to pyubx2, `tunnel_test` (31 checks)
+  closes the tunnel on `T 0` typed into it, by hand too, and on nothing else
+  typed — `T 1`, a `T` too soon, u-center's frames, a `T` and then nothing —
+  and `tuner_gnss_test` (71 checks) reads the signals' lists over two lines
+  and offers only the boxes the module can take.
+- The boot screen was built for both panels with all four sensors in, and
+  `-Wall -Wextra` finds nothing in the changed files that it did not find in
+  build 74's.
+- The nine PDFs, rendered by `md2pdf.py` before and after its change, have the
+  same pages with the same text; the new ones keep their web links, and each
+  manual its 19 links within, and none has a `file:` link left.
+- All 27 host suites pass, and `hostcheck.sh` builds all 20 configurations
+  clean for the Cortex-M4.
+
+### Fixed (build 74)
+
+- **After a restart the receiver is judged by what it says after it.** The
+  check that decides whether a timing receiver kept Time Mode through a
+  reset — a `GR`, or the set-up after a restart of its own (build 72) — also
+  went by the GPS task's flags, and the GPS task does not refresh them while
+  it runs the restart: they still said Time Mode from before the reset, for up
+  to 10 s. So
+  `LEA-T: already in Time Mode (time-only fix) - not restarting it` followed
+  every `GR` on Jaroslaw's LEA-6T and LEA-M8T on 25.11, though both had lost
+  the Time Mode the firmware sets in their RAM (`survey valid=0`): the M8T
+  went on navigating for the rest of the capture, with the phase noise of
+  navigation mode. The set-up after a restart of the receiver's own could end
+  the same way, and Dan's ZED-F9T printed the same line at his first `GR` of
+  22.11 while it was surveying by itself, which `GI` did not show. The check
+  now reads Time Mode in the NMEA only from sentences since the restart, and
+  asks NAV-STATUS again, up to four times, while the receiver has no fix yet.
+  Reported by Dan Wiering.
+- **NAV-STATUS is read at last.** Every capture to 25.11 — LEA-6T, LEA-M8T,
+  NEO-6 and ZED-F9T, at boot and after a `GR` — says `no fix status`: the
+  answer comes with the receiver's next navigation solution, up to a second
+  after the poll, and the check gave it 500 ms, counted from just after the
+  survey's poll had been answered with the solution before. It waits up to 2 s
+  now and stops at the answer. At boot that brings in the time-only fix as
+  well: a receiver in Time Mode by a position set in u-center, its survey
+  flags down, keeps it instead of being sent a survey on top of it, as
+  build 72 meant. The boot takes about half a second longer.
+- **A `GR` after `SVT` or `SVA` have changed starts a survey to them.** A
+  receiver that keeps Time Mode through the reset — Dan's ZED-F9T does — kept
+  the survey it had, whatever the limits had become since: `SVT 86400` and a
+  `GR` gave him no 24-hour survey, while `SVT` and `SVA` reply "GR restarts
+  the receiver and starts one". The firmware now keeps the limits the
+  receiver's Time Mode rests on — those of the last survey it started, or
+  those in force at boot — and a `GR` after either has changed starts a survey
+  to the new ones, saying `SVT / SVA have changed - a new survey-in to them`.
+  An F9 is taken out of Time Mode first (`CFG-TMODE-MODE` 0): whether a
+  `CFG-VALSET` that leaves the mode at survey-in starts a new one is not
+  known. A restart of the receiver's own does not do this: its Time Mode is
+  kept, and the new limits wait for the next `GR`. `GR`'s reply says so, and
+  so do the tuner's Help, its GNSS tab and its restart question. Reported by
+  Dan Wiering.
+
+### Changed (build 74)
+
+- **The TFT says what an automatic holdover is for.** Up to build 73 its
+  status bar said `HOLDOVER (fix lost)` for every automatic holdover — during
+  a `GR` too, while the console spoke of the receiver restarting. It now names
+  the cause: `HOLDOVER (fix lost)`; `HOLDOVER (1PPS lost)`, a fix but no pulse
+  for 10 s; `HOLDOVER (integrity)`, a GNSS integrity fault chosen with `GI`;
+  `HOLDOVER (GNSS restart)` while the receiver is restarted or set up again;
+  and `HOLDOVER (fix back)` for the 10 s of clean reference that end it.
+  During a restart the bar gets no ` SURVEY` (` SV` on the 320×240 panel): no
+  survey goes on, and the smaller panel has no room for it.
+- **The receiver's lines carry its name.** The firmware's lines about the
+  receiver's survey-in and Time Mode began `LEA-T:` on every receiver, a
+  ZED-F9T's too. They now begin with the receiver's name as `MON-VER` gives
+  it, less a variant number — `LEA-M8T:`, `ZED-F9T:`, `NEO-M8N:` — or with its
+  generation where it names no model, as a u-blox 6 does (`u-blox 6:`), and
+  with `GPS:` while it has not said what it is. The tuner's GNSS tab follows
+  them through a restart, as it follows `LEA-T:` from older firmware.
+
+### Verification (build 74)
+
+- `gpsrestart_test`'s simulated receiver answers NAV-STATUS 900 ms after the
+  poll, as the receivers of 25.11 did, sends a GGA with a fix and HDOP 99.99
+  while in Time Mode, and can keep Time Mode through a reset, with an F9's
+  `CFG-VALSET` that changes nothing when survey-in comes to one already in
+  it — the worse reading. New scenarios: a `GR` with the GPS task's flags at
+  Time Mode on a LEA-6T and on a LEA-M8T that come back navigating; one whose
+  NAV-STATUS never comes; Dan's ZED-F9T through four `GR`s (the limits
+  unchanged, `SVT` changed and changed back, `SVT` changed, its survey under
+  way); and a ZED-F9T that restarts by itself with `SVT` changed.
+  `lost_uptime` now starts with the flags at Time Mode too. On build 73's
+  firmware 22 checks fail as the captures do — `no fix status`, then
+  `already in Time Mode` and no survey; on build 74 all 548 pass.
+- `svinboot_test`: NAV-STATUS answered 950 ms or 1.8 s after the poll is read,
+  after 2 s it is not; at boot, survey flags down and a time-only fix a second
+  after the survey's answer: Time Mode kept. 39 checks, 4 of which fail on
+  build 73's firmware.
+- `holdover_test` checks the reason the TFT is given in each holdover — the
+  pulse, the fix, a `GI` fault, a `GR` and the 10 s of the return: 158 checks,
+  14 of which fail on build 73's firmware, which gives none. `gpsrestart_test`
+  checks the receiver's name in its scenarios — `LEA-M8T:`, `u-blox 6:`,
+  `ZED-F9T:`, `GPS:` with no `MON-VER` answer — and that no `LEA-T:` is left:
+  552 checks with these, 57 of which fail on build 73's firmware.
+  `tuner_gnss_test` takes the names as the tuner does (43 checks), and
+  `redact_test` leaves them as they are.
+- All 27 host suites pass, and `hostcheck.sh` builds all 20 configurations
+  clean for the Cortex-M4.
 
 ### Added (build 73)
 

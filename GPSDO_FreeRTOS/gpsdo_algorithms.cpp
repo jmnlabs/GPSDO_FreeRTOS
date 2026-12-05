@@ -2315,7 +2315,7 @@ static mlacc_fit_t s_mla_fit;
  *
  * Runtime rather than const: only the 128 s value was ever derived from a
  * specification and Alan calls the rest arbitrary, so every board will want to
- * adjust them. Editable with MLP, listed by ML, saved with ES ALGO. */
+ * adjust them. Configured with MLP, saved with ES ALGO. */
 int32_t g_mlacc_lim[MLACC_LEVELS] = {
     /* level  0,    2 s */    1850,
     /* level  1,    4 s */    3200,
@@ -2329,6 +2329,18 @@ int32_t g_mlacc_lim[MLACC_LEVELS] = {
     /* level  9, 1024 s */  210200,
     /* level 10, 2048 s */  259200,
 };
+
+/* Automatic thresholds start from the original defaults and are never saved.
+ * g_mlacc_lim remains the configured MLP table, including legacy records. */
+static int32_t s_mla_auto_lim[MLACC_LEVELS] = {
+    1850, 3200, 5300, 8450, 12200, 21050,
+    32350, 59700, 110300, 210200, 259200,
+};
+
+const int32_t *mlacc_effective_limits(void)
+{
+    return g_mlacc_thr_src == MLACC_THR_STORED ? g_mlacc_lim : s_mla_auto_lim;
+}
 
 /* Static run state. Not user-tunable — that lives in g_mlacc_* above. */
 static int32_t  s_mla_val[MLACC_LEVELS];   /* stored value per level          */
@@ -2643,7 +2655,7 @@ static void mlacc_build_sigma(void)
                      * Adjustable per level with MLP if a board wants otherwise. */
                     int32_t units  = (int32_t)(8.0 * sd_test);
                     if (units < 100) units = 100;
-                    g_mlacc_lim[L] = units;
+                    s_mla_auto_lim[L] = units;
                 }
             }
     s_mla_fit.valid = false;
@@ -2690,7 +2702,7 @@ static void mlacc_build_measured(void)
          * always the same kind of number and ML can print them side by side. */
         if (u < 1.0)      u = 1.0;
         if (u > 500000.0) u = 500000.0;
-        g_mlacc_lim[L] = (int32_t)u;
+        s_mla_auto_lim[L] = (int32_t)u;
     }
     s_mla_fit.exponent       = (float)slope;
     s_mla_fit.intercept_log2 = (float)inter;
@@ -3347,7 +3359,7 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
          * if it never does. Accumulation continues — the state after the
          * crossing is fresh, not stale. */
         (void)sabs;
-        int32_t lim = g_mlacc_lim[level];
+        int32_t lim = mlacc_effective_limits()[level];
         if (calm_near && level < MLACC_CALM_LEVEL)
             lim *= MLACC_CALM_FAST_X;       /* limits are at most 500000 ns */
         bool act = (!s_mla_returning) && (pabs >= lim);

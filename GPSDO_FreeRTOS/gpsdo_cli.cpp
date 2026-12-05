@@ -543,7 +543,7 @@ static void print_help(void)
     cli_putln("  MG [v]      Gain LSB/ns (0 = auto from CT)");
     cli_putln("  MR [n]      Force a correction at level n (0-10)");
     cli_putln("  MM [0|1]    Corrections: 1 = calm, ramped (default), 0 = original");
-    cli_putln("  MLP <n> [ns] Phase limit for level n");
+    cli_putln("  MLP <n> [ns] Configured phase limit for level n");
     cli_putln("  MF [0-3]    Limits: 0=default(formula) 1=stored 2=formula 3=measured");
     cli_putln("  KR/KQ/KT    Algo 13 Kalman: noise R [ns], Q, ESTIMATOR horizon [s] (0=measure)");
     cli_putln("  KC          Algo 13: CONTROLLER horizon [s] - phase nulling (0 = KT/3)");
@@ -3284,13 +3284,13 @@ static void dispatch(char *line)
     if (cli_ieq(verb, "MLP")) {
         /* MLP <level> [ns] — one row of the limit table. Eleven separate verbs
          * would be worse than one that takes an index. */
-        if (arg == NULL) { cli_reject("MLP <level 0..10> [ns]  (ML lists them)"); return; }
+        if (arg == NULL) { cli_reject("MLP <level 0..10> [ns]  (configured table)"); return; }
         long n = atol(arg);
         if (n < 0 || n >= MLACC_LEVELS) { cli_reject("MLP: level must be 0..10"); return; }
         const char *p2 = arg;
         while (*p2 && *p2 != ' ') p2++;
         while (*p2 == ' ') p2++;
-        char t[48];
+        char t[80];
         if (*p2 == '\0') {
             /* Two numbers, because one is what you set and the other is what it
              * means. The stored value is in accumulator units; the phase it
@@ -3298,7 +3298,7 @@ static void dispatch(char *line)
              * holds 2^(level+1) samples of (2*phase + 1). Printing only the
              * former as "ns" invites tuning a number nobody can relate to the
              * oscilloscope. */
-            snprintf(t, sizeof(t), "lim[%ld]=%ldns (%ld units over %us)",
+            snprintf(t, sizeof(t), "configured lim[%ld]=%ldns (%ld units over %us)",
                      n, (long)(g_mlacc_lim[n] >> (n + 2)),
                      (long)g_mlacc_lim[n],
                      (unsigned)(1u << (n + 1)));
@@ -3371,11 +3371,12 @@ static void dispatch(char *line)
                 cli_putln(sl);
             }
         }
-        cli_putln("  phase limits by averaging span (units = phase):");
+        const int32_t *limits = mlacc_effective_limits();
+        cli_putln("  effective phase limits by averaging span (units = phase):");
         for (int i = 0; i < MLACC_LEVELS; i++) {
             snprintf(line, sizeof(line), "    %2d: %5us  %4ld ns = %7ld units%s",
                      i, (unsigned)(1u << (i + 1)),
-                     (long)(g_mlacc_lim[i] >> (i + 2)), (long)g_mlacc_lim[i],
+                     (long)(limits[i] >> (i + 2)), (long)limits[i],
                      (i == 6) ? "  <- the one derived value" : "");
             cli_putln(line);
         }

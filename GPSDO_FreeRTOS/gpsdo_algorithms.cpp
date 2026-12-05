@@ -2713,6 +2713,9 @@ static double mla_base(uint16_t pwm)
     return s_mla_calm_step ? s_mla_tgt : fine_base(pwm);
 }
 
+static uint32_t trim_last_step_pps = 0;
+static bool trim_step_seen = false;
+
 static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
 {
     static bool s_pol_warned = false;
@@ -2732,6 +2735,8 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
         s_pol_warned = false;
         f_ema = 0.0;
         railed_cnt = 0; arm_holdoff = 0; fll_holdoff = 0; prev_ph = 0;
+        trim_last_step_pps = ppscount;
+        trim_step_seen = true;
         s_mla_returning = false; s_mla_zc_armed = false;
         s_mla_wait = 0; s_mla_ph_sign = 0; s_mla_slew_lsb = 0;
         s_mla_slew_f = 0.0;
@@ -2979,6 +2984,10 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
             int32_t d = (int32_t)(pol_f * f_use * lsb_per_hz * 0.5);
             s_mla_quiet = 0;
             set_trend("FLL ");
+            if (clamp_pwm((int32_t)pwm + d) != pwm) {
+                trim_last_step_pps = ppscount;
+                trim_step_seen = true;
+            }
             return clamp_pwm((int32_t)pwm + d);
         }
         s_mla_quiet = 0;
@@ -3150,6 +3159,8 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
                  * different trade from a number being wrong.) */
                 s_mla_locked = false;
                 set_trend("ZC  ");
+                trim_last_step_pps = ppscount;
+                trim_step_seen = true;
                 return clamp_pwm((int32_t)pwm + dz);
             }
         }
@@ -3578,7 +3589,12 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
      * convergence testing already demonstrated (steps of a few hundred
      * LSB walking f100 home). Damped 0.5, so a mis-scaled CT cannot
      * make it run away. */
-    bool tim2_trim = (s.have100 &&
+    // The sample at the step precedes the output update. Allow one extra PPS
+    // beyond the 100 s window so no pre-step count is used for fine trim.
+    // Unsigned elapsed arithmetic is safe across PPS-counter rollover.
+    const uint32_t trim_age = ppscount - trim_last_step_pps;
+    const bool trim_fresh = !trim_step_seen || trim_age >= 101u;
+    bool tim2_trim = (trim_fresh && s.have100 &&
                       (f_meas > MLACC_TIM2_TRIM_GATE || f_meas < -MLACC_TIM2_TRIM_GATE));
     if (tim2_trim) {
         /* 1 Hz at 10 MHz is 100 ns of phase per second, and lsb_per_ns*100 is
@@ -3697,6 +3713,10 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
     set_trend("CORR");
     {
         double target = mla_base(pwm) + dq;
+        if (dq != 0.0) {
+            trim_last_step_pps = ppscount;
+            trim_step_seen = true;
+        }
         g_vctl_fine       = target;
         g_vctl_fine_valid = true;
     }
@@ -3716,6 +3736,8 @@ uint16_t multi_level_accum(uint16_t pwm, uint32_t ppscount)
     double now = fine_base(pwm);
     if (!s_mla_tgt_ok || ppscount != s_mla_out_pps + 1u ||
         now - s_mla_out > 1.0 || s_mla_out - now > 1.0) {
+        trim_last_step_pps = ppscount;
+        trim_step_seen = true;
         s_mla_tgt = s_mla_out = now;
         s_mla_tgt_ok = true;
     }
@@ -3740,6 +3762,11 @@ uint16_t multi_level_accum(uint16_t pwm, uint32_t ppscount)
                               && jump >= -MLACC_CALM_RAMP_MAX)) {
         if (d >  MLACC_CALM_RATE) d =  MLACC_CALM_RATE;
         if (d < -MLACC_CALM_RATE) d = -MLACC_CALM_RATE;
+    }
+    // Calm mode may still be moving the actual output after a target step.
+    if (d != 0.0) {
+        trim_last_step_pps = ppscount;
+        trim_step_seen = true;
     }
     s_mla_out += d;
     g_vctl_fine       = s_mla_out;

@@ -1284,9 +1284,25 @@ void uptime_tick_pps(void)
      * as everything else the MCU times, and the PPS is the reference, so the
      * difference over a known number of pulses IS the ppm error. Reported by
      * the CLI; nothing in the loop uses it. */
-    static uint32_t chk_ms  = 0;
-    static uint32_t chk_cnt = 0;
-    if (chk_ms == 0u) { chk_ms = gUpPpsMs; chk_cnt = 0u; return; }
+    static uint32_t chk_ms      = 0;
+    static uint32_t chk_cnt     = 0;
+    static uint32_t chk_last_ms = 0;
+
+    const uint32_t interval_ms = gUpPpsMs - chk_last_ms;
+    const bool continuous =
+        chk_last_ms != 0u &&
+        interval_ms >= 900u &&
+        interval_ms <= 1100u;
+
+    chk_last_ms = gUpPpsMs;
+
+    /* Missing PPS pulses invalidate the clock measurement window. */
+    if (chk_ms == 0u || !continuous) {
+        chk_ms  = gUpPpsMs;
+        chk_cnt = 0u;
+        gMcuPpm = INT32_MIN;
+        return;
+    }
     if (++chk_cnt >= UP_CLKCHK_S) {
         uint32_t elapsed = gUpPpsMs - chk_ms;        /* MCU ms over 1024 GPS s */
         int32_t  err     = (int32_t)elapsed - (int32_t)(UP_CLKCHK_S * 1000u);

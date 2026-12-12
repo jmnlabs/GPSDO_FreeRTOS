@@ -21,7 +21,29 @@ port lineage. Build 56, the first to carry its number, spelled it
 
 ---
 
-## [v1.10] — released 2026-12-01 (build 77) · build 73 released 2026-11-24
+## [v1.10] — released 2026-12-12 (build 79) · build 77 released 2026-12-01 · build 73 released 2026-11-24
+
+Build 79, `GPSDO v1.10.79rt`, takes four things from Zsolt Zsiros's fork of
+this firmware and fixes what Dan Wiering's mails and a night's log from the
+author's V3 turned up. `LC` reads its sweep rate from the counter, over the
+seconds of the transit itself, and takes the receiver's sawtooth out of the
+ramp before it fits it; algorithm 13 taking over from a locked 11 or 12 starts
+from what that loop knew instead of from nothing, and algorithm 12 taking over
+from a locked 11 or 13 keeps the divider as it is; and the tuner opens a serial
+port across the network. The report's `qErr` is now the one the detector's
+reading was corrected with, seconds the counter could not use are no longer a
+silent hole in the log, and a build made without float printf says so at boot.
+`LC` no longer throws away a right anchor slope on a slow ramp, the tuner's
+algorithm 12 limit boxes hold the configured table, and three follow-ups agreed
+with Zsolt Zsiros on his pull requests #4 and #5 are in. Released 2026-12-12.
+
+Build 78, `GPSDO v1.10.78rt`, takes three fixes from Zsolt Zsiros, his pull
+requests #3 to #5. Algorithm 12 no longer trims its frequency from a count that
+still holds the seconds before its own last step, which in simulation could
+turn a phase jump on a settled loop into hours of re-arming; its limit table
+keeps what `MLP` sets; and `SW`'s MCU clock reading no longer comes out about
+1000 ppm high after a lost PPS pulse. Build 78 ran on test boards; its work is
+released in build 79.
 
 Build 75, `GPSDO v1.10.75rt`, follows the survey-in to its end. The firmware
 read the fields of a ZED-F9T's NAV-SVIN message 4 bytes off, so any answer that
@@ -38,7 +60,7 @@ tuner's GNSS tab follows a `GR` typed in the command box as well. At the
 author's request it also adds the signals of a ZED-F9 (`GSIG`), each one on its
 own, on the console and on the tuner's GNSS tab, keeps the GPS tunnel open until
 `T 0`, plays the tuner's boot animation in half the time and gives each sensor a
-row on the TFT's boot screen. Not released yet.
+row on the TFT's boot screen. Released in build 77.
 
 Build 74, `GPSDO v1.10.74rt`, fixes v1.10's check after a receiver restart:
 after a `GR`, and after the set-up of a receiver that had restarted by itself, a
@@ -70,6 +92,309 @@ rows and a dark theme on Windows 10. A receiver that loses its settings by
 itself is set up again, a survey-in goes only to a receiver that takes one, in
 its own generation's message, and the receiver is found at each standard rate by
 its own data.
+
+### Added (build 79)
+
+- **`LC` reads the sweep rate from the counter.** The rate that turns the
+  ramp's slope into the detector's ns/V was read once, from the 100 s
+  frequency average over the 110 s before the arm: a window that is not the
+  transit, at a resolution of 1 ns/s — ±8 % at the 6 ns/s that LC aims for.
+  LC now notes the counter at every pulse of the transit, and the counts
+  themselves say how far the sweep has run: the line through them when the
+  trace is complete and straight, its two ends when the line fails a check,
+  and the 100 s figure, as before, when the trace has a hole or a jump in it
+  or the transit lasts under a minute. A new line says which it used, and what
+  the 100 s figure was. A rate from the counter counts as measured, so a run
+  whose rate before the arm could only be assumed no longer ends `WEAK` for
+  that alone. From Zsolt Zsiros's fork of this firmware (ZsZs73), with a
+  stricter limit on a count's step from one second to the next: the fork's
+  limit let a jump of two counts in the middle of a transit pass as sweep, and
+  in the host test that moved the rate by a fifth.
+- **`LC` takes the receiver's sawtooth out of the ramp.** Each sample of the
+  ramp is the voltage at a pulse that the receiver put up to ten nanoseconds
+  off the true second, so the moment of the sweep it stands for is off by as
+  much — at 6 ns/s about a second and a half, either way, at random. With
+  `SAW 1`, a measured sweep rate and a qErr for at least 9 samples in 10, LC
+  pairs each reading with the qErr latched for the same pulse, fits the ramp on those samples twice — as read,
+  and on a time axis corrected by qErr — and keeps the corrected fit if it
+  leaves less scatter about the curve. A new line says which. From Zsolt
+  Zsiros's fork of this firmware.
+- **Algorithm 13 takes over from a locked 11 or 12 warm.** Switched to while
+  algorithm 11 or 12 was locked, the Kalman filter started as at boot,
+  knowing nothing: it took the first phase reading whole, but read the next
+  seconds' ordinary motion as frequency — in Zsolt's log, 13.5 ns of phase
+  became −12.7 ns/s — and the DAC then ramped after a frequency error the
+  counter never had. It now starts from this second's phase and the counter's
+  100 s frequency, which the locked loop has already filled, and skips the
+  100 s wait before that frequency is used; from the next second it runs as
+  from any other state. With no full average, or no phase reading, the start
+  is cold, as before — and so it is from a loop that did not step on the pulse
+  before, as after a holdover, test mode or a calibration, when its verdict
+  and the average are older than the switch. From Zsolt Zsiros's fork of this
+  firmware.
+- **Algorithm 12 takes over from a locked 11 or 13 without arming the
+  divider.** A start of algorithm 12 arms the picDIV once if the phase it
+  finds is beyond the acquisition threshold (`acq_thresh`, 100 ns by
+  default), to reference the divider afresh. Taking over from a loop that was
+  locked, it now keeps the divider that loop left, which is already
+  referenced: a new arm would only make a new landing for the loop to
+  correct. Only a loop that stepped on the pulse before hands over warm, and
+  any other restart — `CT`, `C`, the span jumper — is cold, as before. From
+  Zsolt Zsiros's fork of this firmware.
+- **The tuner connects across the network.** The port box takes a URL as well
+  as a port's name: `socket://host:port` for a serial port that ser2net (or a
+  server like it — a serial bridge on an ESP module wired where the HC-06
+  goes, for one) shares as raw TCP, `rfc2217://host:port` for one shared with
+  RFC 2217. The last entry of the port list, **Network port (ser2net, ESP
+  bridge)…**, asks for the host, the TCP port and the protocol, and a network
+  port that has connected once is listed from then on, the latest first. From
+  Zsolt Zsiros's fork of this firmware; the list entry and the remembered
+  ports are this build's.
+- **Seconds the counter could not use are no longer a silent hole.** A report
+  goes out only for a second whose TIM2 count came within 500 of 10 MHz, so a
+  stretch of seconds that did not — a pulse missing, or the 10 MHz into the
+  counter — showed in a log only as missing reports. The first report after
+  such a stretch now has a line before it, `PPS: … not counted since the last
+  report`, with the intervals' counts and their lengths by the MCU clock: one
+  interval of about 6000 ms and 60 000 000 counts is five pulses missing,
+  several of about 1000 ms with counts near nothing a missing 10 MHz. Only in the
+  human report (`RH`); `RD` is read by programs. Prompted by two holes of
+  five seconds in a night's log from the author's V3, each before the
+  detector railed and the divider was armed again.
+- **A build without float printf says so at boot.** Built without Tools → C
+  Runtime Library → Newlib Nano + Float Printf/Scanf, the firmware runs and
+  its report looks right, because it builds its own numbers, but the replies
+  that print numbers through printf — `LB`, `CS`, `KR`/`KQ`, the Kalman
+  report — come out blank where the numbers belong. The boot now tries one
+  conversion and, if it fails, prints `WARNING: built without float printf`
+  with the setting to change. Found by Dan Wiering, whose `LB` printed blank
+  columns.
+
+### Fixed (build 79)
+
+- **The report's `qErr` is the one the reading was corrected with.** `dph`
+  has the receiver's sawtooth taken out with the qErr latched for its own
+  pulse, but the `qErr` printed beside it was the receiver's newest, and the
+  TIM-TP for the next pulse often comes in before the report goes out: the
+  column was then a pulse ahead of the phase beside it, and a log in which
+  the two do not match cannot be checked. Seen in logs from the author's V3
+  and from Dan Wiering's board. It is now the latched one. Without the
+  detector there is no latch, and the newest is printed, as before.
+- **`LC` keeps an anchor slope the ramp really has.** On the detector's ramp
+  the slope in ns/V rises towards the top, so the slope at the anchor is below
+  the transit's average only when the transit runs well past the anchor. One
+  that ends not far above it — on a slower ramp, from a low landing — has the
+  anchor's slope above the average, and `LC` took that for a fit that had not
+  converged and kept the average instead. Seen on Dan Wiering's V3 after the
+  hold capacitor moved onto PA1: his `LC` log is one ramp, sample by sample
+  (Vsat 3.04 V, τ 1.47 µs, a transit from 0.98 to 2.43 V in the 300 s), on
+  which the anchor's slope, 1339.5 ns/V, is 1.14 times the average, 1172.6 —
+  so the detector's ns/V was taken 12 % low, on every run. The bound is now
+  what the ramp gives over the band actually swept, with 20 % to spare, and
+  never below the average: a slope that passed before passes now, and one
+  half as large again as the ramp's is still refused — the fault build 45
+  added the check for. When a slope above the average is kept, `LC` says so
+  in a line of its own.
+- **The tuner's algorithm 12 limit boxes hold the configured table.** Since
+  build 78 the firmware has two: the configured one, which `MLP` sets and
+  `MF 1` uses, and an automatic one under `MF 0`, `2` and `3`. The tuner
+  filled its boxes from `ML` at connect — the table in use, so the automatic
+  one — and from `MLP n` on Read all, so the boxes could show either, and
+  Send limits right after connecting copied the automatic values into the
+  configured table. The boxes are now read with `MLP 0`…`MLP 10`, at connect
+  as on Read all, and `ML`'s rows fill nothing; the read at connect takes
+  about 1.5 s longer. Promised in the review of Zsolt Zsiros's PR #4.
+- **The RD report's running count is printed right.** The fourth column of
+  the tab-delimited report, the counter's total of 10 MHz cycles, was printed
+  as the high and the low 32-bit word side by side: hi · 10^10 + lo instead
+  of hi · 2^32 + lo. Right below 2^32 only — and the total passes that about
+  seven minutes after boot, after which it jumped by 5 705 032 704 at every
+  TIM2 overflow, every 429.5 s. Found in Dan Wiering's `LC` log. Only the
+  printout was wrong: the count itself, and everything built on it, `LC`'s
+  sweep rate from the counter included, never were. In an older log the true
+  count is ⌊x / 10^10⌋ · 2^32 + (x mod 10^10) (manual, 6).
+
+### Changed (build 79)
+
+- **`LC`'s lines say more.** During the transit each `LC: t=… V=… n=…` line
+  ends with ` q=…`, the pulse's qErr, when the reading has one, so that a log
+  can be fitted again off-line; the `Vsat` line ends with the fit's scatter
+  about the curve, in mV.
+- **The detector's discharge comes later than its comment said.** The comment
+  in the detector's read put the discharge of PA1 about 0.2 ms after the
+  edge; on Dan Wiering's scope it comes 0.65–0.88 ms after it, once the read
+  and its fit are done. Only the comment changes.
+- **The manual's troubleshooting** says that a build without float printf
+  prints blanks, as well as `?` or garbage, where numbers belong, and names
+  the warning at boot.
+- **A noise hunt in the manual (10.2).** How Dan Wiering found where the spikes
+  and the every-third pattern on his V3's detector came in — the track into
+  PA1, driven through a few hundred ohms with only the pin's picofarads at its
+  end — and what took them out: 1 nF from PA1 to the Black Pill's ground pin,
+  right at the pins — best of all the detector's own hold capacitor moved onto
+  the pin, which left no conversion out — then `LC` again. Also from his hunt:
+  connect every ground pin of the module. Summarised with his permission; 3.3
+  and the troubleshooting table point to it. On the author's V3 the same
+  1 nF at PA1 took the phase noise in lock from 6.4 to 1.4 ns. With the
+  capacitor on the pin, bridging the series resistor leaves only the detector's
+  1 kΩ: the ramp is 45 % steeper (1340 to 924 ns/V on Dan's V3), and on the
+  author's board the second-to-second noise of a reading fell by a quarter.
+- **The buttons beside the tuner's command line** are `H`, `RP` and `RR`:
+  the firmware's command list, and the report paused and resumed, so that a
+  long reply reads without report lines between its own. `LL`, `FA`, `SAW`
+  and `WU`, there until now, are read on their tabs or typed.
+- **Two follow-ups to Zsolt Zsiros's PR #4 and one to his PR #5**, agreed in
+  their reviews. Algorithm 12's default limits are written once
+  (`MLACC_DEFAULT_LIMITS`), and both the configured and the automatic table
+  start from them, so the two cannot drift apart; the values are build 78's.
+  `MLP n v` answers as `MLP n` does, `configured lim[n]=…ns (… units over
+  …s)`. And `SW` keeps the MCU clock figure of its last complete 1024 s window
+  when a pulse is missing or handled late: the window starts again, but `SW`
+  no longer says `measuring` for the next 17 minutes — up to build 78 a pulse
+  handled 300 ms late, with the frequency task held up by a flash erase, was
+  enough.
+
+### Verification (build 79)
+
+- `lcmaths_test` (new, in `tools/hosttests`) runs LC's new maths, lifted out
+  of `gpsdo_control.cpp` as it stands, on counter traces made the way TIM2
+  makes them and on RC ramps read the way the board reads them. On a clean
+  transit of 250 s the line's rate is within 0.077 ns/s of the truth at
+  worst, the ends' within 0.33 ns/s, and the 100 s average that build 78 used
+  within 0.89 ns/s. A second missed now and then leaves the line standing; a
+  tenth of the seconds missing, a gap of five seconds, a jump of two counts
+  either way, a count not read at a validated pulse, a rate that changes half
+  way and a transit too short for the line are each refused or fall back as
+  they should. The ramp fitted as read is build 78's fit to the bit, in all 30
+  ramps; with the sawtooth taken out, the scatter falls from 7.7 to 1.1 mV on
+  average, and is lower in all 60. On a falling transit, with the interval
+  shrinking, it falls from 8.4 to 1.1 mV — and with the rate's sign the wrong
+  way it would double, to 16.8.
+- `switch.sh` (new, beside `disturb.sh`) switches algorithms at t = 20 000 s
+  on the 29.09 night plant (`LOOPSIM_SWITCH`, new in `loopsim`), three seeds
+  per switch, and reports the ten minutes after. From a locked 11 to 13 the
+  largest DAC move is 10.6–21.3 LSB against build 78's 19.5–46.4, and the
+  worst phase 2.0–2.2 ns against 2.0–4.1; from a locked 12 to 13, 10.7–22.2
+  LSB against 25.4–47.7, and 2.9–7.2 ns against 2.9–9.2. The switches to 12
+  come out the same on both builds: the loops hand over a phase well inside
+  the acquisition threshold, where build 78 did not arm either.
+- `tuner_url_test.py` (new) runs the tuner's serial thread, lifted out of
+  `gpsdo_tuner.py`, on fake ports: `socket://` and `rfc2217://` open through
+  pyserial's URL handler, a port's name as before, the board's line comes
+  back and a command goes out through each, and a URL that pyserial refuses
+  or a bridge that is not there end in `disconnected` with the reason. The
+  port list's helpers make each URL from what the dialog was given — a host
+  typed as host:port and IPv6 addresses too — refuse what will not do, keep
+  the ports connected to, the latest first and each once, and make URLs that
+  pyserial's own parser reads back the same: 55 checks. The list and the
+  dialog were tried in the tuner itself, on an offscreen Qt.
+- `lcmaths_test` has 14 checks more, for the anchor slope's bound. On 24 ramps
+  like Dan Wiering's, six of them falling, the fitted slope is within 3 % of
+  the ramp's own, above the transit's average in all 24 — where build 78
+  refused it — and kept by the bound in all 24, which still refuses one half
+  as large again as the ramp's. On a transit that runs well past the anchor
+  the bound is the average, to the bit, and with no Vsat above the band, or
+  none at all, it is the average as well. Run on the samples of Dan's own
+  `LC` log, the build 79 maths give the bound as 1569 ns/V and keep his
+  slope; the counter in that log gives the sweep rate as 6.003 ns/s, against
+  the 6.00 LC used.
+- `uptime_test` (in `tools/`) follows the MCU clock figure through a lost
+  pulse and through one handled 300 ms late: it never goes, where build 78's
+  code hid it for 1024 and 1023 s, and it stays within 2 ppm of the truth.
+- `report_test` takes the report's `su64()` too: eleven values, 2^32 and
+  2^64 − 1 among them, written as the host's own `%llu` writes them, and one
+  second across a TIM2 overflow read as 10 000 000 counts. Build 78's
+  `su64()` gets 4 of the 11 right.
+- `tuner_limits_test.py` (new) runs the tuner's reader of the limit boxes on
+  lines made from the firmware's own formats: `MLP`'s reply fills its box —
+  this build's, and the one before build 78 — `ML`'s rows are taken and fill
+  nothing, other lines are left alone, and the read at connect asks
+  `MLP 0`…`MLP 10`, not `ML`: 30 checks. Tried in the tuner itself, on an
+  offscreen Qt, too.
+- The loop simulation of each algorithm alone is unchanged to the bit, and so
+  is `algoswitch`; algorithm 12's on the 27.09 night is the same before and
+  after its default limits were written once.
+- `spansim`, `livestore` and `railwatch` link again: they lacked four
+  globals that earlier builds added.
+- All configurations compile clean in the host check; all 30 host suites
+  pass.
+- Reviewed before it left, the code and the documents each on its own. The
+  review found the new line's 176-byte buffer on the display task's stack —
+  the frame that twenty bytes once took down — now static, so that frame is
+  no larger than build 78's; a lock verdict that could be older than the
+  switch, after a holdover, test mode or a calibration — a takeover is now
+  warm only from a loop that stepped on the pulse before; and LC's Vsat
+  scans — up to seconds each on a ramp that tops out low, at a priority above
+  the GPS task — three where build 78 ran one: now one fewer when every sample
+  has its qErr, with a pause between them. Static RAM grows by about
+  3 KB, most of it LC's counter trace and its readings' qErr, and the control
+  task's deepest frame in `LC` by about 120 bytes, well inside its stack.
+
+### Fixed (build 78)
+
+- **Algorithm 12 no longer trims the frequency from a stale count.** The TIM2
+  trim corrects the frequency from the counter's 100 s average, and after a
+  step of the control — a correction, a zero-crossing, an FLL step, calm
+  mode's ramp — that average still holds up to 100 seconds from before it.
+  The trim then corrected again what the step had already corrected. In
+  simulation, on a loop that had settled, a phase jump of 500 ns took up to
+  8 hours and 83 picDIV arms to settle again, and a step of 0.05–0.13 Hz in
+  what the oscillator needs from 6 minutes to over 7 hours, once not within
+  the 13 hours left in the run. The trim now waits 101 s after the last step,
+  so that its average holds only seconds after it. Found and fixed by Zsolt
+  Zsiros (pull request #3).
+- **Algorithm 12's limit table keeps what `MLP` sets.** With the limits from
+  the sigma formula (`MF 0`, `MF 2`) or the measured fit (`MF 3`), each
+  recalculation wrote the automatic table into the one that `MLP` sets and
+  `ES ALGO` saves: a value set with `MLP` lasted five minutes at most,
+  `ES ALGO` saved the automatic values as if they were set by hand, and
+  `MF 1` then gave the last automatic table instead of the stored one — so
+  the manual's advice for a noisy site, `MF 1` for Alan's loose table, did
+  not bring it back. The automatic tables now live in RAM, starting from the
+  original defaults; `MLP` and `ES ALGO` deal with the stored table only, and
+  `MF 1` uses it. `ML` lists the table in use (`effective`) and `MLP n` the
+  stored one (`configured`). A table saved by an earlier build is taken as
+  the stored one; if it was saved with the limits from the formula or the
+  fit, it holds their values, and the manual (Part 4.5) says how to put
+  Alan's back. Found and fixed by Zsolt Zsiros (pull request #4).
+- **The MCU clock reading survives a lost PPS pulse.** `SW` reports the MCU
+  clock against GPS from 1024 pulses, taken as 1024 seconds; a pulse lost
+  inside that window made it 1025, and the reading came out about 977 ppm too
+  high — +1135 ppm for a clock 159 ppm fast. A pulse that does not come 0.9
+  to 1.1 s after the one before now starts the window again, and until a
+  clean window closes `SW` says `measuring`. Found and fixed by Zsolt Zsiros
+  (pull request #5).
+
+### Changed (build 78)
+
+- **The tuner's Help says which table `MLP` sets** — the stored one, which
+  `MF 1` uses and `ES ALGO` saves — and that `ML` lists the one in use.
+
+### Verification (build 78)
+
+- `disturb.sh` (new, beside `coldstart.sh`) knocks a settled algorithm 12 —
+  a phase jump of ±500 or ±1000 ns, or a step of ±150 or ±400 LSB in what the
+  oscillator needs (`LOOPSIM_JUMP`, `LOOPSIM_FSTEP`, new in `loopsim`) — on
+  the 27.09 plant, with the counter modelled as it counts. Build 77's code
+  settles again after 34 s to 8 hours, with up to 134 picDIV arms, and in one
+  run not at all; build 78's after 33–58 s from a jump and 26–56 minutes from
+  a step, with three arms at most. The quiet night is unchanged to the digit,
+  and so are `run.sh`'s tables, whose counter never lets the trim fire.
+- The price is paid at a cold start near the operating point: `coldstart.sh`
+  with `COLDSTART_ALGO=12` settles every start, but within ±3000 LSB the
+  median takes 21 minutes against 9 (the longest 65 against 21), because a
+  loop that keeps stepping keeps the trim waiting. From ±6000 LSB it is
+  faster than before: 11 minutes against 34, the longest 36 minutes against
+  3.7 hours, and three arms at most against 59.
+- A replay of the 27.09 night with `MF 0` and with `MF 3` leaves the stored
+  table at Alan's values on build 78, while the loop runs on the same
+  automatic table as on build 77; on build 77 the automatic table had
+  replaced it.
+- `uptime_test` runs again with `tools/` beside the sketch and checks a lost
+  pulse: build 77's code publishes +1135 ppm for a clock 159 ppm fast, build
+  78's is never more than 2 ppm off.
+- All configurations compile clean in the host check; all 27 host suites
+  pass.
 
 ### Changed (build 77)
 

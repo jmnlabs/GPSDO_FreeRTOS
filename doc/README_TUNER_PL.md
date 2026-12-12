@@ -40,6 +40,26 @@ dostępne, gdyby trzeba było odczytać komunikat błędu.
 
 ---
 
+## Port przez sieć (build 79)
+
+Tuner może połączyć się z płytką przez port szeregowy udostępniony w sieci:
+przez ser2net na komputerze, do którego płytka jest podłączona, albo przez
+mostek szeregowy na module ESP (np. esp-link) podłączony w miejsce HC-06.
+Wybierz **Network port (ser2net, ESP bridge)…** na końcu listy portów, podaj
+hosta, port TCP i to, jak mówi serwer — surowe TCP (`socket://`) albo RFC 2217
+(`rfc2217://`) — i naciśnij **Connect**. URL można też wpisać wprost w polu
+portu: `socket://host:port` albo `rfc2217://host:port`. Port sieciowy, z którym
+raz się połączono, jest odtąd na liście za portami tego komputera, najnowszy
+pierwszy, a wpisany URL zostaje w polu po **Refresh**.
+
+Przy surowym TCP prędkość portu szeregowego ustawia się na serwerze: 57600 8N1
+dla portu Bluetooth płytki (PA2/PA3), a port USB przyjmie każdą. Przy RFC 2217
+tuner ustawia ją sam według **Baud**. Jeśli serwera nie ma, pasek stanu podaje
+przyczynę, jak dla portu, którego nie da się otworzyć. Porty sieciowe pochodzą
+z forka Zsolta Zsirosa (ZsZs73).
+
+---
+
 ## Zgodność wersji
 
 Tuner ma `TOOL_VERSION` śledzące wydanie firmware, dla którego powstał. Przy
@@ -87,6 +107,12 @@ więc nowa zakładka nigdy nie chowa się za strzałkami przewijania; każda zos
 na swoim miejscu, gdy wybierasz inną — rzędy nie zamieniają się miejscami, jak
 w wielorzędowych zakładkach samego Windowsa. `Ctrl+Tab` i `Ctrl+Shift+Tab`
 przechodzą między nimi.
+
+Pod zakładkami wiersz poleceń wysyła dowolne polecenie firmware'u tak, jak je
+wpisano. Trzy przyciski obok niego (build 79) wysyłają `H` — listę poleceń
+firmware'u — oraz `RP` i `RR`, które wstrzymują i wznawiają raport co sekundę:
+długą odpowiedź czyta się wtedy bez wierszy raportu między jej wierszami,
+a wykresy i panele stoją aż do `RR`.
 
 Każda grupa parametrów jest odczytywana przy połączeniu, więc panele startują
 wypełnione, a nie puste — gdy płytka skończy start. Płytka tuż po resecie (jej

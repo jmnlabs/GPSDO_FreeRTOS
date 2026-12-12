@@ -6,7 +6,7 @@
 
 📖 [Inicio del proyecto](../README.md) · [README](README_ES.md) · [Changelog](CHANGELOG_ES.md) · [Tuner](README_TUNER_ES.md)
 
-**Firmware:** GPSDO v1.10.77rt de jmnlabs (basado en el GPSDO original de André
+**Firmware:** GPSDO v1.10.79rt de jmnlabs (basado en el GPSDO original de André
 Balsa, el lazo PI de Lars Walenius, el acumulador multinivel de Alan Cashin y el
 filtro de Kalman propio del autor)
 **Placa:** WeAct BlackPill STM32F411CE · **OCXO:** 10 MHz (p. ej. Vectron C4550)
@@ -208,8 +208,11 @@ En Arduino IDE: **Tools** →
 
 - **Board:** «Generic STM32F4 series» → **BlackPill F411CE**.
 - **C Runtime Library:** **Newlib Nano + Float Printf/Scanf**. Es obligatorio.
-  Sin ello el firmware compila, pero imprime basura donde debería aparecer un
-  número en coma flotante (todas las tensiones, frecuencias y fases).
+  Sin ello el firmware compila y funciona, y su informe parece correcto, porque
+  compone sus propios números, pero `LB`, `CS`, `KR`/`KQ`, el informe del
+  filtro de Kalman y algunas otras respuestas imprimen huecos, `?` o basura
+  donde deberían ir los números. Desde el build 79 la placa lo dice al
+  arrancar: `WARNING: built without float printf - …`.
 
 ### 1.7 Activar USB CDC (para tener una consola serie por USB)
 
@@ -520,6 +523,7 @@ Después empieza el informe de 1 Hz (Parte 6). Qué indica cada línea:
 | banner (`GPSDO v1.10.73rt` …) | identificación del firmware: versión v1.10, build 73 (`.73rt`); la hora de compilación, el CRC y el tamaño corresponden a su propia compilación. Si en su lugar ve caracteres sin sentido: velocidad incorrecta, use 115200 |
 | `image CRC32 …` | suma de comprobación del programa en la flash, calculada al arrancar: identifica el binario que realmente se está ejecutando, aunque la hora de compilación de arriba esté desfasada (véase 1.8) |
 | `Reset cause:` | por qué se reinició el chip. `PIN/NRST` = el botón de reset, o un programador que reinicia el chip tras una grabación; `POWER-ON/BROWN-OUT PIN/NRST` = encendido. `SOFTWARE` = reset ordenado por el firmware (`RB`, final de una grabación). `INDEP-WDG`/`WINDOW-WDG` = un watchdog (este firmware no usa ninguno: trátelo como señal de fallo). La línea adicional `-> supply dipped: check the 3V3 rail under load` aparece tras una caída de tensión (brown-out): la alimentación de 3V3 cayó bajo la carga del OCXO; arregle la fuente de alimentación, no lo ignore |
+| `WARNING: built without float printf - …` | (build 79) el sketch se compiló sin Tools → C Runtime Library → **Newlib Nano + Float Printf/Scanf** (1.6): la placa funciona y su informe es correcto, pero `LB`, `CS`, `KR`/`KQ` y el informe del filtro de Kalman imprimen huecos donde deberían ir los números. Ajústelo, compile y grabe de nuevo |
 | `Flash check: OK …` | el programa de la flash sigue siendo el que se grabó (build 72). En el primer arranque tras una grabación aparece en su lugar `first boot after an upload - CRC32 … recorded`. Si desde entonces el programa ha cambiado — un fallo de la flash, o algo lo ha sobrescrito —, el firmware se detiene justo aquí con `FLASH CHECK FAILED` (2.6) |
 | `Flash ring: sector 7 ready` | el anillo de ajustes del sector 7 es válido |
 | `Flash ring: sector 7 blank/formatted (defaults)` | anillo vacío o borrado: **normal en la primera grabación**; el firmware lo formatea y usa los valores por defecto de la compilación |
@@ -552,6 +556,7 @@ Líneas que aparecen **más tarde**, durante el funcionamiento, y su significado
 | `picDIV: armed (output stopped, waiting for 1PPS sync)` | el divisor quedó armado; es normal un hueco de 1–1,2 s en su salida antes de que se sincronice con el siguiente flanco del PPS |
 | `picDIV: no GPS fix or no 1PPS - arming deferred until both are back` | se pidió un armado sin fix, o sin pulso en los últimos 1,5 s (build 68): la petición queda en espera y se ejecuta cuando vuelven ambos |
 | `GPS 1PPS lost — auto-holdover engaged` / `GPS fix lost — auto-holdover engaged` | se perdió la referencia — 10 s sin pulso, o el fix — y el lazo se congeló solo, pasando a holdover, es decir, al modo de retención (A.5); `GPS fix recovered — auto-holdover disengaged` aparece cuando el fix vuelve con 10 s de pulsos sin interrupción. Con `MH`, la línea termina en cambio en `manual holdover kept`, y el holdover sigue en sus manos (build 68). `GNSS integrity fault — auto-holdover engaged` y `GNSS integrity fault gone — auto-holdover disengaged` hacen lo mismo con un fallo del receptor elegido con `GI` (build 72, 4.8) |
+| `PPS: … not counted since the last report - TIM2 …` | (build 79) segundos que el contador no pudo usar, indicados antes del primer informe tras ellos: cuántos intervalos, cuánto contó TIM2 en ellos y cuánto duraron según el reloj del MCU. Un intervalo largo con unos 10 millones de cuentas por cada segundo de duración: faltaron pulsos. Intervalos de unos 1000 ms con cuentas lejos de 10 000 000: los 10 MHz a la entrada del contador faltaron o llegaron perturbados (Parte 6) |
 | `LEA-M8T: … survey … %` / `s) — continuing anyway` | seguimiento del survey-in; «continuing anyway» significa que el survey-in agotó su tiempo sin alcanzar la precisión objetivo; normalmente por un cielo tapado |
 | `!!! FreeRTOS …` (configASSERT / STACK OVERFLOW / MALLOC FAILED) | se detectó un fallo del firmware, con el archivo y la línea o el nombre de la tarea; al mismo tiempo el LED azul parpadea rápidamente. Anote ambas cosas y reinicie el equipo: tras un `configASSERT`, con el botón de reset o cortando la alimentación, porque la consola ya no responde; tras los otros dos puede que aún funcione `RB` (E.2) |
 
@@ -647,6 +652,35 @@ GPS y con un pulso 1PPS con el que sincronizarlo: sin ellos termina con
 `LC: ERROR no GPS fix or no 1PPS to sync the picDIV to — aborting.` y restaura
 el código del lazo; revise la antena y vuelva a ejecutarlo.
 
+**Cómo mide `LC` el barrido (build 79).** Los ns por voltio son la velocidad
+del barrido dividida por la pendiente de la rampa. La pendiente la da el
+detector; la velocidad era, hasta el build 78, la media de 100 s del contador
+de frecuencia justo antes del armado, con una resolución de 1 ns/s: ±8 % a los
+6 ns/s que busca `LC`. Ahora `LC` anota además el contador en cada pulso del
+tránsito y toma la velocidad de esas cuentas, justo en los segundos en que leyó
+la rampa: de la recta que pasa por ellas cuando el registro está completo y es
+recto y el tránsito dura 200 s o más; de sus dos extremos cuando la recta no
+supera alguna comprobación; y de la media de 100 s, como antes, cuando el
+registro tiene un hueco o un salto o el tránsito dura menos de 60 s. Una línea
+dice cuál:
+`LC: sweep rate -5.873 ns/s over 247 s, from the counter: the line through it; before the arm -6.00 ns/s`.
+Una velocidad del contador cuenta como medida, así que una ejecución cuya
+velocidad antes del armado solo se había supuesto
+(`LC: rate not verified in band …`, `LC: no rate measurement — …`) ya no
+termina en `WEAK` solo por eso. Con `SAW 1`, una velocidad medida y qErr en al
+menos 9 de cada 10 lecturas, `LC` quita después de la rampa el diente de sierra
+del receptor. Cada lectura se hizo en un pulso que el receptor emitió con un
+desfase de hasta unos 10 ns respecto al segundo verdadero, así que corresponde a un momento del barrido desplazado en
+qErr ÷ velocidad: a 6 ns/s, hasta un segundo y medio. `LC` ajusta la rampa otra
+vez sobre un eje de tiempo corregido con el qErr del pulso de cada lectura, y
+se queda con ese ajuste si deja menos dispersión alrededor de la curva que las
+mismas lecturas ajustadas tal como se leyeron:
+`LC: sawtooth taken out of the ramp's time axis - 247 samples, scatter 7.74 -> 1.14 mV`.
+Si no, una línea dice por qué la rampa se ajustó tal como se leyó, y la línea
+`LC: Vsat=` termina con la dispersión del ajuste que se usó. Ambas cosas vienen
+del fork de Zsolt Zsiros. Un `LC` de un build anterior sigue siendo válido;
+vuelva a ejecutarlo para aprovechar la velocidad medida por el contador.
+
 Comprobación: escriba `LL` y confirme que el bloque LTIC muestra `ns_per_volt`,
 `zero_offset` y `range_ns` distintos de cero. `DAC` incluso le dirá cuántos
 microhercios vale un paso de salida.
@@ -674,7 +708,8 @@ cuatro o cinco pares por ráfaga, separados unos 21 µs, procedentes de algo aje
 al GPSDO que conmuta a unos 23 kHz (persisten con el pin del PWM mantenido en
 nivel bajo y aparecen y desaparecen según la hora del día) —, y con el límite de
 doce se rechazaba toda ráfaga con seis pares o más. Muchas ráfagas rechazadas
-como «off the line» en `LB` apuntan a una interferencia así en el detector.
+como «off the line» en `LB` apuntan a una interferencia así en el detector (en
+10.2, cómo la encontró Dan en su placa y qué la quitó).
 Desde el build 71, en una ráfaga en la que una de cada tres muestras se aparta
 de la misma manera, primero se descarta ese tercio entero, antes de descartar
 ninguna muestra suelta: en algunas ráfagas las conversiones se suceden cada 16⅔
@@ -857,6 +892,20 @@ CT. El desarrollo nuevo se centra solo en los algoritmos 10/11/12/13.
 Selección: `LA <n>` (se guarda con `ES ALGO`). Un equipo nuevo arranca siempre
 con el algoritmo 0: elija el suyo y guárdelo una vez, y se quedará para siempre.
 
+**Cambiar entre 11, 12 y 13 (build 79).** Un `LA 12` o `LA 13` mientras otro
+de los tres está enganchado hace el relevo en caliente; el cambio al 11 arranca
+en frío, como antes. El algoritmo 13
+arranca de la fase de este segundo y de la frecuencia de 100 s del contador,
+que el lazo enganchado ya ha llenado, en vez de partir de cero: antes tomaba
+el movimiento normal de los primeros segundos por frecuencia y el DAC lo
+perseguía; en una simulación del cambio desde un 11 enganchado, el mayor
+movimiento del DAC en los diez minutos siguientes bajó de 20–46 LSB a 11–21.
+El algoritmo 12 deja el picDIV como lo dejó el lazo saliente, en vez de armarlo
+una vez cuando la fase que encuentra está más allá de su umbral de
+adquisición. Desde un lazo no enganchado, o desde otro algoritmo, el arranque es
+en frío, como antes, y lo mismo justo después de un holdover, el modo de prueba
+o una calibración, cuando ningún lazo ha dado pasos. Del fork de Zsolt Zsiros.
+
 ### 4.1 Algoritmos 0–2 (diagnóstico)
 
 Sin parámetros. El 0 cambia el PWM a saltos cuando las medias de frecuencia
@@ -999,9 +1048,9 @@ ruido a 1 sigma):
 | `MG` | ganancia, LSB por ns de fase. **0 = automática a partir de CT** | 0..10000, por defecto 0 (auto) |
 | `MR` | nivel en el que se fuerza una corrección | 0..10, por defecto 7 (256 s) |
 | `MM` | cómo llega una corrección al pin: 1 = modo tranquilo (véase abajo), 0 = la ruta original | 0..1, por defecto 1 |
-| `MF` | de dónde salen los límites de cada nivel: 0 = según MG, 1 = tabla guardada, 2 = fórmula con sigma, 3 = ajuste a la medida | 0..3, por defecto 0 |
+| `MF` | de dónde salen los límites de cada nivel: 0 = por defecto (la fórmula con sigma), 1 = tabla guardada, 2 = fórmula con sigma, 3 = ajuste a la medida | 0..3, por defecto 0 |
 | `MFT` | con MF 3: segundos objetivo entre correcciones provocadas por el ruido | 0 (=3600) o 2048..65535 s |
-| `MLP n v` | fija una fila de la tabla de límites de 11 niveles | nivel 0..10, valor en nanosegundos |
+| `MLP n v` | fija una fila de la tabla guardada de límites de 11 niveles, la que usa `MF 1` (`MLP n` la muestra, `ML` muestra la tabla en uso) | nivel 0..10, valor en nanosegundos |
 
 **Modo tranquilo (`MM 1`, por defecto desde el build 60).** Una vez que la fase
 está dentro de `LAT`, cambian dos cosas y la aritmética de la jerarquía no:
@@ -1044,6 +1093,16 @@ suele llevar.
   holgada guardada de Alan (`MF 1`) resultó mucho más estable. Si ve
   correcciones constantes en el nivel 0, cambie a `MF 1`.
 
+La tabla guardada es la que fija `MLP` y guarda `ES ALGO`, y desde el build 78
+nada más escribe en ella: la fórmula con sigma y el ajuste a la medida guardan
+sus tablas en la RAM, y `ML` muestra la que está en uso. Hasta el build 77
+escribían las suyas en la tabla guardada en cada recálculo, así que un valor de
+`MLP` no duraba, `ES ALGO` guardaba la tabla automática como si se hubiera
+fijado a mano y `MF 1` daba la última tabla automática en lugar de la de Alan.
+Si se usó `ES ALGO` con `MF 0`, `2` o `3` antes del build 78, la tabla guardada
+puede contener todavía esos valores: vuelva a introducir con `MLP` la tabla de
+Alan (más arriba) antes de confiar en `MF 1`.
+
 Detrás de ambos resultados está la intención de diseño declarada por Alan, que
 conviene conocer antes de ajustar: *«no queremos que el algoritmo funcione con
 límites, queremos que funcione con correcciones programadas a intervalos
@@ -1061,7 +1120,9 @@ emplazamiento**: precisamente por eso se fijan con comandos distintos y por eso
 cuatro parámetros escalares y la tabla completa de límites de 11 filas con
 botones Send/Read/List, y las gráficas en vivo pasan automáticamente al conjunto
 del algoritmo 12 (`ph`, error de fase; nivel; número de correcciones; sigma;
-número de ZC).
+número de ZC). Las casillas de la tabla son la tabla guardada, la que usa
+`MF 1`, leída con `MLP n` y enviada con él; **List** imprime `ML`, con la tabla
+en uso (build 79).
 
 ### 4.6 Algoritmo 13 — el filtro de Kalman (original de este proyecto)
 
@@ -2218,7 +2279,7 @@ Línea por línea:
 | 2 | posición (6 decimales), altitud (altitud del GPS **más su `AO`**), satélites, HDOP — o la palabra `TIME` cuando el receptor de temporización está en modo de posición fija; sin fix → `GPS: no position fix yet` |
 | 3 | frecuencia contada en bruto (o `---` antes de la primera cuenta) y las ventanas promediadas del error de 10 s / 100 s / 1 ks / 10 ks; cada una aparece solo cuando su búfer se ha llenado |
 | 4 | código PWM de 16 bits, tensión de control medida, palabra de tendencia (`hit`, `ACQ`, `DPLL`, `LOCK`, `PLL`, `CORR`, `ZC`, `NOPH`, `NoCT`, `ARM`, `NoPL`, …); en holdover, `[HOLDOVER]` sustituye a la tendencia; `RAILS` la sustituye mientras el lazo va de un extremo del DAC al otro sin engancharse por el camino (build 65; véase la Parte 10); en modo de prueba la sustituye `TEST`, también en holdover (build 72; véase 4.10) |
-| 5 | línea Learn propia de cada algoritmo (véase abajo) + `qErr` cuando `SAW 1` está activo |
+| 5 | línea Learn propia de cada algoritmo (véase abajo) + `qErr` cuando `SAW 1` está activo: desde el build 79, el qErr del receptor para el pulso cuya lectura dio el `dph` de este segundo (el que se le restó), y `(wait)` mientras no lo hay. Hasta el build 78 era el más reciente del receptor, a menudo ya el del pulso siguiente |
 | 6 | temperatura y presión del BMP280 (**en bruto + su `PO`**), temperatura y humedad del AHT, tensión y corriente del INA, tensión del detector LTIC `Vphase`, fase deducida `dph` en ns (con el diente de sierra restado, igual que en el propio lazo) y `CPU:`: la parte del último segundo en la que el procesador no estuvo inactivo. Si al arrancar se encontró un LM75 (build 68), le sigue `LM75:`, la temperatura en °C con tres decimales, o `LM75:---` cuando el sensor deja de responder. Con `TL 1` sigue además un campo `TL:` que desglosa la carga por tareas. |
 
 La línea Learn de cada familia:
@@ -2234,6 +2295,25 @@ La línea Learn de cada familia:
 - algoritmos 3–9: deriva / pendiente / amortiguamiento aprendidos; el 9 añade el
   coeficiente térmico aprendido
 
+**Una línea antes de un informe (build 79).** Un informe sale solo por un
+segundo en el que TIM2 contó 10 000 000 con 500 de margen: un segundo sin su
+pulso, o sin los 10 MHz a la entrada del contador, no se cuenta. Una racha de
+tales segundos no dejaba en el registro más que informes ausentes; ahora el
+primer informe tras ella lleva delante una línea:
+
+```
+PPS: 1 interval not counted since the last report - TIM2 60000004 counts in 6001 ms (expected 10000000 +-500 in about 1000 ms)
+```
+
+Da cuántos intervalos se dejaron fuera, y sus cuentas de TIM2 y duraciones según
+el reloj del MCU: un rango cuando fueron varios. Un intervalo largo con unos
+10 millones de cuentas por cada segundo de duración: faltaron pulsos del
+receptor — la
+antena, el receptor, la conexión del 1PPS a PB10. Intervalos de unos 1000 ms
+con cuentas lejos de 10 000 000: los 10 MHz a la entrada del contador faltaron
+o llegaron perturbados — el oscilador, su alimentación, la conexión a PA15.
+Solo en `RH`: `RD` lo leen programas y conserva sus columnas.
+
 **El modo con tabuladores (`RD`)** imprime una línea por segundo con los mismos
 datos en columnas (tiempo de funcionamiento, ventanas de frecuencia, satélites,
 HDOP, PWM, tensiones, todos los sensores, el TIC en bruto): es el formato para
@@ -2242,7 +2322,11 @@ vacía hasta que su ventana se ha llenado** — los primeros 10, 100, 1000, 10 0
 y 20 000 segundos, respectivamente —, de modo que una gráfica muestre datos
 ausentes y no un oscilador que marca cero hercios. El número de campos no cambia
 nunca, así que los separadores siguen ahí y un analizador que cuente columnas no
-se ve afectado. `RP`/`RR` pausan/reanudan el informe. El informe no es
+se ve afectado. La cuarta columna es el total acumulado de ciclos de 10 MHz del
+contador. Antes del build 79 se imprimía mal en cuanto pasaba de 2^32, unos
+siete minutos después del arranque, y saltaba 5 705 032 704 cada 429,5 s; en
+un registro antiguo el valor real es ⌊x / 10^10⌋ · 2^32 + (x mod 10^10).
+`RP`/`RR` pausan/reanudan el informe. El informe no es
 bloqueante: si un equipo abre el puerto pero no lee, el firmware descarta el
 final de los informes en lugar de congelar las pantallas (corregido en la v1.06:
 una cola CDC llena llegaba a bloquear para siempre la tarea de la pantalla).
@@ -2560,10 +2644,15 @@ Para ejecutarlo: `python gpsdo_tuner.py` (en Windows también con doble clic).
 
 ### 8.2 Conexión
 
-Elija el puerto en la barra de herramientas, velocidad 115200, Connect. El tuner
+Elija el puerto en la barra de herramientas, velocidad 115200, Connect. Un
+puerto compartido en la red —con ser2net, o con un puente serie en un módulo ESP
+cableado donde va el HC-06— se elige como **Network port…** al final de la
+lista de puertos, o se escribe en la casilla del puerto como
+`socket://host:port` o `rfc2217://host:port`; tras conectar una vez, queda en la
+lista (build 79, README_TUNER). El tuner
 lee de inmediato la versión del firmware y **todos** los parámetros actuales
 (`LL`, `SPAN`, `FA`, `LP 3`–`LP 9`, todos los comandos de Lars y del
-algoritmo 12, `ML`, `KL`, `GI`) y rellena todas las pestañas: verá el estado
+algoritmo 12, `MLP 0`–`MLP 10`, `KL`, `GI`) y rellena todas las pestañas: verá el estado
 real del equipo, no los valores por defecto. La línea de estado muestra
 `state: LOCK (locked)`, etc. — en rojo `RAILS`, `RD` y el `TEST` del modo de
 prueba (4.10); los títulos de las gráficas siguen al algoritmo activo.
@@ -2582,6 +2671,11 @@ prueba (4.10); los títulos de las gráficas siguen al algoritmo activo.
 Recuerde que la regla del firmware también se aplica aquí: **los botones Set
 solo cambian la RAM; el botón Save de la pestaña ejecuta el `ES ...` que lo
 guarda.**
+
+Bajo las pestañas, una línea de órdenes envía cualquier orden tal como se
+escribe; los botones junto a ella envían `H` (la lista de órdenes), `RP` y `RR`
+(pausar y reanudar el informe: una respuesta larga se lee entonces sin líneas
+del informe — build 79).
 
 Las pestañas se reparten en tantas filas como necesite el ancho del panel
 (build 72) y no cambian de sitio; `Ctrl+Tab` pasa de una a otra. **Theme**, en
@@ -2679,7 +2773,7 @@ La lista práctica, una última vez:
 | Síntoma | Causa probable → solución |
 |---|---|
 | No compila, error de `ltoa` | núcleo STM32 3.0.0: vuelva a la 2.12.0 (Parte 1.1) |
-| Compila, pero imprime `?` o basura donde debería haber números | Tools → C Runtime Library → **Newlib Nano + Float Printf/Scanf** |
+| Compila, pero imprime `?`, basura o huecos donde debería haber números (`LB`, `CS`, `KR`/`KQ`); al arrancar, `WARNING: built without float printf` | Tools → C Runtime Library → **Newlib Nano + Float Printf/Scanf**; después compile y grabe de nuevo (1.6) |
 | TFT en blanco tras compilar con el núcleo 3.0.0 | lo mismo: núcleo 2.12.0 |
 | TFT en blanco con un núcleo 2.x | controlador incorrecto en `User_Setup.h` o falta `TFT_MISO PA6` (Parte 1.4) |
 | El arranque se cuelga justo después de `TFT: init start` | lo mismo que arriba: revise el cableado y el `#define` del controlador |
@@ -2697,6 +2791,8 @@ La lista práctica, una última vez:
 | LED azul parpadeando rápido | se detectó un fallo del firmware (assert / pila / memoria dinámica): lea el mensaje en la consola serie y comuníquelo |
 | `FLASH CHECK FAILED` al arrancar, LED azul parpadeando rápido | el programa de la flash ha cambiado desde que se grabó: vuelva a grabar el firmware; los ajustes se conservan (Parte 2.6) |
 | El equipo se reinicia solo | revise el carril de 3V3 bajo la carga del OCXO; el banner de arranque indica la causa del reset |
+| `PPS: … not counted since the last report …` antes de un informe | segundos que el contador no pudo usar (Parte 6, build 79). Un intervalo largo: faltaron pulsos — antena, receptor, la conexión del 1PPS. Intervalos de unos 1000 ms con cuentas lejos de 10 000 000: los 10 MHz a la entrada de TIM2 — el oscilador, su alimentación, la conexión a PA15 |
+| Picos en las ráfagas de `LB`, muchas ráfagas rechazadas como «off the line», `every third conversion … left out` a menudo | interferencias en la pista hacia PA1: un condensador de 1 nF C0G de PA1 al pin de masa de la Black Pill, junto a los pines —mejor el propio condensador de retención del detector, llevado al pin—, y luego `LC` de nuevo (10.2) |
 | `GNSS: the receiver has lost its settings - …` en la consola | el receptor se reinició solo — casi siempre una caída de su alimentación: una carga nueva en el carril que comparte, un cable largo y fino. El firmware lo vuelve a configurar (4.8), pero busque la causa; `GI` dice cuántas veces desde el arranque |
 | La pantalla funciona, pero no hay salida serie | ¿está usando solo el Bluetooth? 57600 en Serial2; o alguien escribió `RP`: `RR` lo reanuda |
 | Caracteres ilegibles en el terminal Bluetooth | el HC-06 sigue a sus 9600 de fábrica: póngalo a 57600 una vez con `AT+BAUD7` (1.7). Los ajustes del teléfono (velocidad, UTF-8, CR+LF) no son la causa |
@@ -2742,6 +2838,110 @@ parpadeando el LED azul de PC13? Lo conmuta la interrupción del temporizador de
 2 Hz y no depende de ninguna tarea, así que, si parpadea, el MCU está vivo y lo
 que se ha bloqueado es una tarea: un fallo completamente distinto del de una
 placa que no funciona en absoluto.
+
+### 10.2 Ruido en el detector: cómo lo encontró Dan Wiering en su V3 (diciembre de 2026)
+
+Picos en las ráfagas que muestra `LB`, muchas ráfagas rechazadas como «off the
+line» y una de cada tres muestras descartada a menudo (3.3) dicen lo mismo: algo
+se cuela en la tensión que lee el convertidor. Dan Wiering pasó tres días
+buscando por dónde entraba en su placa V3. Sus notas se resumen aquí, con su
+permiso, porque lo mismo puede pasar en cualquier placa.
+
+**Qué se veía.** Unos ocho picos por ráfaga, de 15–35 códigos, más o menos cada
+doce muestras (~20 µs, ~50 kHz), sobre un fondo de 5–7 códigos; y en el 17–30 %
+de los flancos, además, una de cada tres muestras desplazada, de modo que se
+descartaban muestras o rectas enteras. Un código son unos 0,8 mV, más o menos
+0,9 ns con su calibración.
+
+**Qué no era.** Fue quitando una posible fuente cada vez, y ninguna eliminó los
+picos. El USB del PC ponía un patrón de 31,6 kHz en los 3V3 de la Black Pill:
+un aislador USB bajó el fondo, no los picos. La pantalla consume corriente a
+impulsos de ~55 kHz que ponen un diente de sierra en el carril de alimentación,
+y el módulo GNSS ponía un rizado de ~90 kHz en su propio carril: ambos reales,
+ambos dignos de arreglar, ninguno la causa. Una alimentación aparte para el
+biestable, el módulo Bluetooth y la retroiluminación tampoco cambiaron nada. En
+el osciloscopio, el propio condensador de retención estaba limpio: una pequeña
+muesca por muestra y nada más. Y con el detector desconectado y una pila AA
+llevada a PA1 a través de 1 kΩ, con 1 nF a masa, el convertidor leía 1,7
+códigos rms, sin picos ni patrón de una de cada tres: el convertidor, su
+referencia y el MCU estaban bien.
+
+**Por dónde entraba.** Por la pista entre el condensador de retención y PA1. El
+detector la ataca solo a través de una resistencia en serie de unos cientos de
+ohmios, y en el extremo de la Black Pill no hay más que los pocos picofaradios
+del pin, así que las señales cercanas se acoplan a ella, entre ellas los 10 MHz:
+tres muestras son exactamente 50 de sus ciclos, y de ahí el patrón de una de
+cada tres.
+
+**El arreglo.** Un condensador de 1 nF C0G de PA1 al pin de masa de la Black
+Pill del mismo lado del módulo (pin 39), soldado junto a los pines, con la
+resistencia en serie en su sitio. Funcionó igual de bien montado bajo la placa:
+
+| | Picos de más de 12 códigos por ráfaga | Entre picos (códigos) | Todas las muestras, rms (códigos) | Una de cada tres desplazada |
+|---|---|---|---|---|
+| Antes | 8 (hasta 27) | 4,8 | 8,1 | 17 % |
+| Pila AA en PA1, detector desconectado | 0 | 1,6 | 1,7 | 0 % |
+| 1 nF en PA1 | 0 (uno en 18 ráfagas) | 1,9 | 2,2 | 0 % |
+
+Con el condensador se usan 63 de las 64 muestras, y una ráfaga de cada 32 se
+rechazó por curvarse distinto de la típica.
+
+**Mejor aún: un solo condensador, en el pin.** Después Dan quitó el propio
+condensador de retención —el mismo de 1 nF— de su sitio junto al detector y lo
+soldó directamente sobre PA1 (el pin 27 del módulo), con un cable corto al pin
+de masa 39. De las muchas posiciones y orientaciones que probó, es por ahora la
+única que no deja nada fuera: se usan todas las muestras de la ráfaga
+(`used 64/64` en `LB`), mientras que con las demás algunas seguían marcadas
+`(left out)`.
+
+**Después de montarlo.** Un condensador añadido junto al de retención, tras la
+resistencia en serie, comparte con él la carga de cada pulso: la rampa es más
+lenta y hay más o menos la mitad de milivoltios por nanosegundo. Llevar el
+condensador de retención al pin también cambia la rampa. En ambos casos,
+ejecute `LC` de nuevo. La curvatura típica de la placa también cambia, pero el
+firmware la sigue por su cuenta: la mueve en cuanto la mediana de la curvatura
+de las últimas quince ráfagas se aleja de ella más de 3,5 códigos (3.3), y la
+aprende de nuevo en cada arranque.
+
+**En una segunda placa.** El autor también puso un condensador de 1 nF en PA1
+en su propia V3. Enganchado con el algoritmo 13, la fase `ph` del informe pasó
+de 6,4 ns de desviación típica (una noche antes, build 78) a 1,4 ns (28,6 horas
+después, build 79), y la lectura del detector con el diente de sierra restado,
+`dph`, de 7,0 a 2,0 ns. El diente de sierra del receptor y los satélites a la
+vista eran los mismos las dos veces, así que todo fue el detector. `LC` leyó la
+rampa, más lenta, como 1392 ns/V en lugar de 954.
+
+**Después, sin la resistencia en serie.** Con el condensador de retención en el
+pin, la resistencia en serie queda en el camino de carga, en serie con la de 1
+kΩ del detector, y lo único que hace ya es frenar la rampa. Dan la puenteó. La
+pendiente de `LC` en el punto de anclaje (0,632 × Vsat, donde el lazo mantiene
+el detector) bajó de 1340 a 924 ns/V, y la constante de tiempo de la rampa de
+unos 1,5 a 1,03 µs, así que un código vale ahora 0,74 ns en lugar de 1,08. En
+dos tandas de 21,6 horas, su ADEV salió algo más baja entre 20 y 1000 s (1,87
+frente a 2,19e-12 a 1000 s), y no quedó fuera ninguna muestra de ninguna ráfaga.
+La placa del autor, con el 1 nF en el pin y solo la de 1 kΩ, lee 983 ns/V (0,79
+ns por código, frente a 1392 ns/V con dos condensadores). En Time Mode el ruido
+de una sola lectura, de un segundo al siguiente, bajó una cuarta parte, de 1,31
+a 0,98 ns, y la R medida por el filtro de Kalman de 1,51 a 1,22 ns; la deriva
+más lenta, de minutos y horas, es del receptor y fue cosa del día. Así que: con
+el condensador en el pin, puentee la resistencia en serie y ejecute `LC` de
+nuevo; en una placa nueva, ponga en su lugar un puente de 0 Ω o un par de pads.
+
+**Compare en Time Mode.** Mientras sigue un survey-in, `HDOP` muestra un número
+en lugar de `TIME` (3.2) y el PPS deriva en escalas de decenas a cientos de
+segundos; cualquier lazo oscila con él, cada uno a su propio periodo. El
+receptor del autor, con la antena en el alféizar de una ventana mientras nevaba,
+no pudo terminar su survey-in en las primeras 17 horas tras el cambio (su error
+estimado creció de 5,2 a 9,6 m en lugar de bajar), y los algoritmos 13 y 11
+oscilaron ±5–10 ns hasta que llegó el Time Mode. El ruido del detector de un
+segundo al siguiente fue el mismo todo el tiempo.
+
+**Dos cosas más que encontró.** Uno de los pines de masa de la Black Pill (el
+19) no estaba conectado en la V3; soldado al plano de masa, el desfase de masa
+entre el módulo y la placa bajó de 16 a 6,5 mV rms y el fondo de 6,5 a 5,0
+códigos. Conecte todos los pines de masa del módulo. Y para una placa nueva, su
+conclusión: el detector, lo más cerca posible de PA1, y su condensador, en el
+propio pin.
 
 ---
 
@@ -3320,7 +3520,7 @@ que escribiría en la flash, y las calibraciones.
 | `MG [v]` | ganancia, 0..10000 LSB/ns (0 = de `CT`) | ES ALGO |
 | `MR [n]` | el nivel en que se fuerza una corrección, 0..10 | ES ALGO |
 | `MM [0\|1]` | correcciones: 1 = suaves, en rampa; 0 = las originales | ES ALGO |
-| `MLP <n> [ns]` | límite de fase del nivel n (0..10) | ES ALGO |
+| `MLP <n> [ns]` | límite de fase guardado del nivel n (0..10), el que usa `MF 1` | ES ALGO |
 | `MF [0-3]` | de dónde salen los límites: fórmula, guardados, fórmula con sigma, medidos | ES ALGO |
 | `MFT [s]` | para `MF 3`: tiempo objetivo entre correcciones, 0 (= 3600) o 2048..65535 s | ES ALGO |
 
@@ -3389,6 +3589,7 @@ en todos los idiomas de este manual. La Parte 3.1 recorre un arranque completo.
 |---|---|
 | `Reset cause: …` | por qué se reinició el chip: `POWER-ON/BROWN-OUT` alimentación, `PIN/NRST` el botón o un programador, `SOFTWARE` `RB` o una carga del firmware, `…-WDG` un watchdog (aquí no corre ninguno: un fallo) |
 | `-> supply dipped: check the 3V3 rail under load` | sigue a un reset de encendido: normal al conectar la alimentación; si la placa no se apagó, la tensión de 3V3 cayó — corrija la alimentación |
+| `WARNING: built without float printf - …` | compilado sin Tools → C Runtime Library → **Newlib Nano + Float Printf/Scanf** (1.6): `LB`, `CS`, `KR`/`KQ` y el informe del filtro de Kalman imprimen huecos. Ajústelo, compile y grabe de nuevo (build 79) |
 | `Flash check: OK - image CRC32 …, as recorded after the upload` | el programa es el que se cargó |
 | `Flash check: first boot after an upload - CRC32 … recorded` | normal, una vez después de cada carga |
 | `Flash check: not done - …` | la comprobación no pudo hacerse (sigue el motivo); la placa arranca como siempre |
@@ -3454,6 +3655,7 @@ en todos los idiomas de este manual. La Parte 3.1 recorre un arranque completo.
 | Mensaje | Significado · qué hacer |
 |---|---|
 | `GPS fix lost — auto-holdover engaged` · `GPS 1PPS lost — …` · `GNSS receiver restart — …` · `GNSS integrity fault — …` | la referencia se fue; la placa entra en holdover por su cuenta |
+| `PPS: … interval… not counted since the last report - TIM2 … counts in … ms (expected 10000000 +-500 in about 1000 ms)` | segundos que el contador no pudo usar, indicados antes del informe siguiente (solo `RH`, build 79): un intervalo largo = faltaron pulsos; intervalos de unos 1000 ms con cuentas lejos de lo normal = los 10 MHz a la entrada de TIM2 (Parte 6) |
 | `… — manual holdover kept` | lo mismo durante `MH` |
 | `GPS fix recovered — auto-holdover disengaged` · `GNSS receiver back after the restart — …` · `GNSS integrity fault gone — …` | un fix y 10 s de pulsos sin interrupción: el lazo vuelve a mandar |
 | `GPS fix acquired` | el primer fix tras el arranque, o uno que vuelve durante `MH` |
@@ -3494,10 +3696,14 @@ en todos los idiomas de este manual. La Parte 3.1 recorre un arranque completo.
 | `CT: ERROR no 100 s average - 1PPS missing? Params unchanged.` · `CT: ERROR K out of range (… mHz/LSB) — check GPS fix…` · `CT: ERROR singular fit — aborting, params unchanged` | `CT` falló y no cambió nada — revise el fix y el 1PPS, y vuelva a ejecutarlo |
 | `CT: the span jumper has just moved - waiting for the switch` · `CT: the span jumper moved during the measurement - discarded, params unchanged` | no toque el puente de rango durante `CT` |
 | `LC: LTIC self-calibration started` · `LC: arming picDIV…` · `LC: measuring phase rate at PWM …` · `LC: on the ramp — collecting transit.` · `LC: t=…s V=…V n=…` · `LC: ns_per_volt=…` | `LC` trabajando; el reloj muestra `LC` |
+| `LC: sweep rate … ns/s over … s, from the counter: …; before the arm … ns/s` · `LC: the counter gave no sweep rate (…) - keeping the one from before the arm, … ns/s` | de dónde salió la velocidad del barrido: del contador durante el tránsito, o de la media de 100 s antes del armado (build 79, 3.3) |
+| `LC: sawtooth taken out of the ramp's time axis - … samples, scatter … -> … mV` | la rampa se ajustó quitando el diente de sierra del receptor (build 79, 3.3) |
+| `LC: sawtooth correction off (SAW 0) - ramp fitted as read` · `LC: sweep rate not measured - ramp fitted as read` · `LC: only … of … samples have their qErr - ramp fitted as read` · `LC: the sawtooth correction left more scatter (… -> … mV) - ramp fitted as read` · `LC: the sawtooth-corrected fit failed - ramp fitted as read` | la rampa se ajustó tal como se leyó, como hasta el build 78; la línea dice por qué |
 | `LC: PASSED — clean ramp transit at a measured rate; auto-saved to flash ring.` | `LC` terminado y guardado |
 | `LC: WEAK result — …check detector/RC, then re-run LC (not auto-saved).` | dudoso y sin guardar — revise el detector, ejecute `LC` de nuevo |
 | `LC: ERROR no GPS fix or no 1PPS to sync the picDIV to — aborting.` · `LC: ERROR the phase did not reach the ramp after two arms — check picARM / pulse path; aborting.` · `LC: ERROR too few points — aborting, params unchanged` | `LC` falló y no cambió nada |
-| `LC: falling transit (interval shrinks as frequency rises) — check LPOL sign` · `LC: anchor slope … — impossible on an exponential ramp; …` | revise `LPOL` y el detector |
+| `LC: falling transit (interval shrinks as frequency rises) — check LPOL sign` · `LC: anchor slope … ns/V is above what the ramp gives over this transit (at most …) — the local fit did not converge.` | revise `LPOL` y el detector |
+| `LC: anchor slope … ns/V is above the transit's average …, as the ramp gives when the transit ends near the anchor (x…) - kept.` | nada que hacer: el barrido terminó poco por encima del punto de anclaje, así que su media cae más abajo en la rampa, donde sube más deprisa; la pendiente del propio punto es la correcta (build 79) |
 | `LC: no GPS fix or no 1PPS — skipping picDIV arm (phase may be unsynced)` · `LC: rate not verified in band …` · `LC: no rate measurement — using commanded … ns/s` · `LC: no 100 s average yet — retrying.` | `LC` sigue con menos datos; puede acabar en un resultado `WEAK` |
 
 **El puente de rango (Parte 7, Salida)**

@@ -1,7 +1,7 @@
 /**
  * GPSDO_FreeRTOS.ino — Main entry point: hardware init, FreeRTOS start
  *
- * Part of GPSDO v1.10.77rt
+ * Part of GPSDO v1.10.79rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -148,6 +148,26 @@ static void print_reset_cause(void)
         OUT_SERIAL.println("  -> supply dipped: check the 3V3 rail under load");
 
     RCC->CSR |= RCC_CSR_RMVF;      /* clear, or the next boot reports this one */
+}
+
+/* Was this built with float printf? (build 79)
+ *
+ * The build needs Tools -> C Runtime Library -> "Newlib Nano + Float
+ * Printf/Scanf" (Part 2 of the manual). Built without it, the firmware runs
+ * and the report looks right - it builds its numbers itself - but every %f
+ * in a reply comes out empty: LB, CS, the Kalman figures (KR, KQ, KAL), MG.
+ * On 08.12 Dan Wiering chased an LB with blank columns before finding the
+ * setting. One conversion at boot says which runtime this is; `volatile`,
+ * so the compiler cannot work the answer out in advance. */
+static void print_float_printf_check(void)
+{
+    volatile double probe = 1.5;
+    char t[8];
+    snprintf(t, sizeof(t), "%.1f", (double)probe);
+    if (strcmp(t, "1.5") != 0)
+        OUT_SERIAL.println("WARNING: built without float printf - LB, CS, KR/KQ and the Kalman "
+                           "report print blanks where numbers belong. Arduino IDE: Tools -> "
+                           "C Runtime Library -> Newlib Nano + Float Printf/Scanf, then upload again.");
 }
 
 /* ---- Flash check at boot (build 72) --------------------------------------
@@ -373,6 +393,7 @@ void setup()
     OUT_SERIAL.println("Type H = help  SW = stack diagnostics");
     OUT_SERIAL.println("================================================\r\n");
     print_reset_cause();
+    print_float_printf_check(); /* build 79: says so if the build cannot print %f */
     flash_check_or_stop();      /* build 72: stops here if the program has changed */
 
     /* ---- I2C ---- */

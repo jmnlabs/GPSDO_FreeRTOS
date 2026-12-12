@@ -1,7 +1,7 @@
 /**
  * gpsdo_control.cpp — vControlTask — OCXO control loop
  *
- * Part of GPSDO v1.10.77rt
+ * Part of GPSDO v1.10.79rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -29,6 +29,7 @@
 #include "gpsdo_span.h"
 #include "gpsdo_holdmodel.h"
 #include "gpsdo_gnss.h"
+#include "gpsdo_ubx_timtp.h"   /* g_qerr_enable: LC's sawtooth correction (build 79) */
 #include <Arduino.h>
 #include <string.h>
 
@@ -734,6 +735,344 @@ static void lc_restore(double prev16)
  * at the target 6 ns/s and ~480 at the slowest accepted 4 ns/s. */
 #define LC_RAMP_WAIT_S 120u
 
+/* ---- LC MATHS (build 79) - pure; tools/hosttests/extract.py lifts it out --
+ *
+ * THE SWEEP RATE, MEASURED OVER THE TRANSIT ITSELF. Up to build 78 the rate
+ * that turns dV/dt into ns/V was read once, from avg100, over the 110 s
+ * window before the arm - a window that is not the transit, at a resolution
+ * of 0.01 Hz, 1 ns/s at 10 MHz: +-8 % at the 6 ns/s target, as its own
+ * comment says, and whatever the oscillator did between that window and the
+ * sweep on top. Zsolt Zsiros (ZsZs73) measures it in his fork of this
+ * firmware from the counter instead, over exactly the seconds the ramp was
+ * read in: the cumulative TIM2 count at each validated pulse, less 10^7 per
+ * second, is the phase the sweep has run, in whole 100 ns counts, and a line
+ * through it over a ~250 s transit has a slope good to a fraction of a
+ * percent. Taken from his fork as it stands, with this build's names; the
+ * avg100 figure stays as the fallback, so a trace that fails a check leaves
+ * LC exactly as it was.
+ *
+ * Relative pulse number and deviation, so no large, nearly equal counts are
+ * ever subtracted in floating point. The trace refuses anything that could
+ * pass for precision without being it: a counter not matching the validated
+ * pulse it belongs to, a sequence that moves backwards or jumps, a step no
+ * sweep makes. */
+struct LcRatePoint {
+    uint16_t pps;                   /* seconds since the first point        */
+    int16_t  deviation;             /* counts over 10^7 per second, summed  */
+};
+
+struct LcRateTrace {
+    LcRatePoint points[LTIC_CAL_SECS + 2u];
+    uint64_t count0;
+    uint32_t pps0;
+    unsigned n, duplicates, missed;
+    bool consistent;
+    const char *fault;
+
+    void reject(const char *reason) {
+        consistent = false;
+        if (!fault) fault = reason;
+    }
+
+    void start(uint64_t count, uint32_t pps, bool coherent) {
+        count0 = count; pps0 = pps;
+        n = duplicates = missed = 0;
+        fault = nullptr;
+        consistent = coherent && count != 0;
+        if (!consistent) fault = "no consistent counter reading at the start";
+        if (consistent) points[n++] = {0, 0};
+    }
+
+    void add(uint64_t count, uint32_t pps, bool coherent) {
+        if (!consistent) return;
+        if (!coherent) { reject("the counter was not at a validated pulse"); return; }
+        if (count < count0 || pps < pps0) {
+            reject("the counter or the pulse number went backwards"); return;
+        }
+        const uint32_t t = pps - pps0;
+        if (t > 65535u) { reject("the pulse number jumped"); return; }
+        const uint64_t nominal = (uint64_t)t * BASE_FREQ;
+        const uint64_t actual  = count - count0;
+        /* A jump must not pass for sub-count precision. A sweep is about
+         * 0.06 counts a second; 10 counts a second between observations,
+         * plus two of slack, is generous. */
+        if ((actual >= nominal ? actual - nominal : nominal - actual) > 32767u) {
+            reject("the count left the trace's range"); return;
+        }
+        const int32_t d = actual >= nominal ? (int32_t)(actual - nominal)
+                                            : -(int32_t)(nominal - actual);
+        const LcRatePoint &last = points[n - 1u];
+        if (t < last.pps || (t == last.pps && d != last.deviation)) {
+            reject("the counter moved without a pulse"); return;
+        }
+        if (t == last.pps) { ++duplicates; return; }
+        /* AND NO STEP A SWEEP CANNOT MAKE. At LC's 4-9 ns/s the count gains
+         * under a tenth of a count a second; the receiver's sawtooth moves an
+         * edge by up to 0.2 of one; so between two whole counts a second
+         * apart the step is -1, 0 or +1 - up to ~30 ns/s. The fork allowed
+         * ten a second plus two, and a glitch of two counts mid-transit then
+         * passed as sweep and moved the rate by a fifth (lcmaths_test). One
+         * count, and one more for every three seconds between the two points,
+         * refuses any extra or missing pair of cycles. */
+        const int32_t step  = d - last.deviation;
+        const int32_t limit = 1 + (int32_t)(t - last.pps) / 3;
+        if (step < -limit || step > limit) {
+            reject("the counter jumped during the transit"); return;
+        }
+        if (n >= LTIC_CAL_SECS + 2u) { reject("the trace is full"); return; }
+        points[n++] = {(uint16_t)t, (int16_t)d};
+    }
+};
+
+struct LcRateFit {
+    double rate, rms_counts, peak_counts;   /* ns/s; counts */
+    bool   valid;
+};
+
+static LcRateFit lc_rate_fit(const LcRatePoint *p, unsigned n)
+{
+    LcRateFit r = {};
+    if (n < 3u || p[n - 1u].pps <= p[0].pps) return r;
+    double st = 0.0, sd = 0.0;
+    for (unsigned i = 0; i < n; ++i) { st += p[i].pps; sd += p[i].deviation; }
+    const double mt = st / n, md = sd / n;
+    double tt = 0.0, td = 0.0;
+    for (unsigned i = 0; i < n; ++i) {
+        const double x = p[i].pps - mt;
+        tt += x * x; td += x * (p[i].deviation - md);
+    }
+    if (tt <= 0.0) return r;
+    const double slope = td / tt;
+    double sse = 0.0;
+    for (unsigned i = 0; i < n; ++i) {
+        const double e = p[i].deviation - md - slope * (p[i].pps - mt);
+        sse += e * e;
+        r.peak_counts = fmax(r.peak_counts, fabs(e));
+    }
+    r.rate = slope * (1.0e9 / (double)BASE_FREQ);
+    r.rms_counts = sqrt(sse / n);
+    r.valid = isfinite(r.rate) && isfinite(r.rms_counts);
+    return r;
+}
+
+/* The two ends of the trace: the rate as total counts over total seconds,
+ * once the trace is shown to cover the transit without a gap. */
+static const char *lc_validate_endpoint(const LcRateTrace &trace,
+                                        uint64_t count1, uint32_t pps1,
+                                        unsigned elapsed, double &rate)
+{
+    if (!trace.consistent) return trace.fault ? trace.fault : "the counter trace is inconsistent";
+    if (count1 <= trace.count0 || pps1 <= trace.pps0)
+        return "the counter did not advance";
+    const uint32_t span = pps1 - trace.pps0;
+    if (span < 60u || span > elapsed + 1u || elapsed > span + 1u)
+        return "the pulses counted do not match the transit's length";
+    if (trace.n < 2u || trace.points[0].pps != 0u ||
+        trace.points[trace.n - 1u].pps != span)
+        return "an end of the trace is missing";
+    if (trace.n * 100u < (span + 1u) * 95u)
+        return "the trace has too few of the transit's seconds";
+    for (unsigned i = 1; i < trace.n; ++i)
+        if (trace.points[i].pps - trace.points[i - 1u].pps > 3)
+            return "the trace has a gap";
+    const uint64_t dc = count1 - trace.count0;
+    const uint64_t nominal = (uint64_t)span * BASE_FREQ;
+    const int64_t deviation = dc >= nominal ? (int64_t)(dc - nominal)
+                                            : -(int64_t)(nominal - dc);
+    if (deviation != trace.points[trace.n - 1u].deviation)
+        return "the ends disagree with the trace";
+    const double measured = (double)deviation * (1.0e9 / (double)BASE_FREQ) / span;
+    if (!isfinite(measured) || fabs(measured) <= 0.1 || fabs(measured) >= 100.0)
+        return "the rate is outside what a sweep can be";
+    rate = measured;
+    return nullptr;
+}
+
+/* The line through the trace, used only if it agrees with the ends to a
+ * count, fits them to a count and has the same slope in both halves - a
+ * nearly complete, coherent, constant-rate trace. Otherwise the ends stand.
+ * The limits describe the counter, not the detector. */
+static const char *lc_select_rate(const LcRateTrace &trace, unsigned span,
+                                  double endpoint, double &rate)
+{
+    if (!trace.consistent || trace.n < 3u || span < 200u ||
+        trace.points[0].pps != 0u || trace.points[trace.n - 1u].pps != span)
+        return "the trace is short or incomplete";
+    if (trace.n * 100u < (span + 1u) * 95u)
+        return "the trace has too few of the transit's seconds";
+    unsigned half = 0;
+    for (unsigned i = 1; i < trace.n; ++i) {
+        if (trace.points[i].pps - trace.points[i - 1u].pps > 3)
+            return "the trace has a gap";
+        if (trace.points[i].pps <= span / 2u) half = i;
+    }
+    const double count_ns = 1.0e9 / (double)BASE_FREQ;
+    const double trace_endpoint = (double)trace.points[trace.n - 1u].deviation * count_ns / span;
+    if (!isfinite(endpoint) || fabs(trace_endpoint - endpoint) > 1e-5)
+        return "the ends disagree";
+    const LcRateFit fit = lc_rate_fit(trace.points, trace.n);
+    if (!fit.valid || fabs(fit.rate) <= 0.1 || fabs(fit.rate) >= 100.0 ||
+        (fit.rate < 0.0) != (endpoint < 0.0) ||
+        fabs(fit.rate - endpoint) > count_ns / span ||
+        fabs(fit.rate - endpoint) > 0.10 * fabs(endpoint))
+        return "the line disagrees with the ends";
+    if (fit.rms_counts > 0.50 || fit.peak_counts > 1.25)
+        return "the counts stray too far from the line";
+    const LcRateFit first  = lc_rate_fit(trace.points, half + 1u);
+    const LcRateFit second = lc_rate_fit(trace.points + half, trace.n - half);
+    if (!first.valid || !second.valid ||
+        fabs(first.rate - second.rate) > fmax(0.25, 0.05 * fabs(fit.rate)))
+        return "the rate changed during the transit";
+    rate = fit.rate;
+    return nullptr;
+}
+
+/* THE RAMP FIT, WITH OR WITHOUT THE RECEIVER'S SAWTOOTH (build 79).
+ *
+ * The Vsat scan, the 0.632 Vsat anchor and the local slope of LC up to
+ * build 78, as one function, so that it can be run twice on the same
+ * samples. Every sample is read at a pulse edge that the receiver placed up
+ * to ~10 ns off the true second, and it says so in qErr: the interval the
+ * ramp turned into a voltage is the true one plus qErr (dph subtracts it).
+ * At 6 ns/s that is a second and a half of the sweep, either way, at random -
+ * noise in every sample. Zsolt Zsiros's fork takes it out of the time axis:
+ * a sample belongs at t + qErr/r on the ideal ramp, r the sweep rate signed
+ * the way the ramp runs. On his board it took the scatter about the fitted
+ * curve from 7.31 to 4.34 mV (the example LC in his manual).
+ *
+ * use NULL: every sample; given: only those with use[i]. q NULL: the time
+ * axis as it was; given: each sample at t + q[i]/rate_signed. Both NULL is
+ * bit for bit what build 78 computed. rms_mv is the scatter about the fitted
+ * curve in mV, taken in volts rather than in the linearised domain, so that
+ * two fits of the same samples can be compared. */
+typedef struct {
+    double vsat;                    /* best Vsat of the scan, 0 none        */
+    double a, b;                    /* -ln(1 - V/Vsat) = a + b t at it      */
+    double anchor_v;                /* 0.632 Vsat, or the midpoint          */
+    double dvdt;                    /* the local slope, V/s, 0 if none      */
+    double rms_mv;                  /* scatter about the curve, -1 none     */
+    int    anchor_n;                /* samples within the anchor window     */
+    int    used;                    /* samples the fit was given            */
+} lc_ramp_fit_t;
+
+static lc_ramp_fit_t lc_fit_ramp(const float *s_v, const uint16_t *s_t, uint16_t cnt,
+                                 const bool *use, const float *q, double rate_signed,
+                                 float vlow, float vhigh, double span)
+{
+    lc_ramp_fit_t f = {};
+    f.rms_mv = -1.0;
+    const bool shift = (q != NULL && rate_signed != 0.0);
+    #define LC_USE(i)  (use == NULL || use[i])
+    #define LC_T(i)    (shift ? (double)s_t[i] + (double)q[i] / rate_signed : (double)s_t[i])
+    for (uint16_t i = 0; i < cnt; i++) if (LC_USE(i)) f.used++;
+    /* 1-D Vsat fit: minimise the residual of the linearised charge curve */
+    double best_res = 1e300, best_vsat = 0.0, best_a = 0.0, best_b = 0.0;
+    for (double vs = (double)vhigh + 0.01; vs <= 3.30; vs += 0.01) {
+        double sx = 0, sy = 0, sxx = 0, sxy = 0; int m = 0; bool ok = true;
+        for (uint16_t i = 0; i < cnt; i++) {
+            if (!LC_USE(i)) continue;
+            double v = (double)s_v[i];
+            if (v >= vs) { ok = false; break; }
+            double y = -log(1.0 - v / vs), x = LC_T(i);
+            sx += x; sy += y; sxx += x * x; sxy += x * y; m++;
+        }
+        if (!ok || m < 5) continue;
+        double den = (double)m * sxx - sx * sx;
+        if (fabs(den) < 1e-9) continue;
+        double B = ((double)m * sxy - sx * sy) / den;
+        double A = (sy - B * sx) / (double)m;
+        double res = 0.0;
+        for (uint16_t i = 0; i < cnt; i++) {
+            if (!LC_USE(i)) continue;
+            double v = (double)s_v[i];
+            if (v >= vs) continue;
+            double y = -log(1.0 - v / vs), x = LC_T(i);
+            double e = y - (A + B * x); res += e * e;
+        }
+        if (res < best_res) { best_res = res; best_vsat = vs; best_a = A; best_b = B; }
+    }
+    f.vsat = best_vsat; f.a = best_a; f.b = best_b;
+    /* anchor = 0.632·Vsat if the fit succeeded and it lies in the swept
+     * band; otherwise the measured ramp midpoint */
+    f.anchor_v = (double)vlow + 0.5 * span;   /* fallback */
+    if (best_vsat > 0.0) {
+        double a = 0.63212 * best_vsat;
+        if (a >= (double)vlow + 0.05 && a <= (double)vhigh - 0.05) f.anchor_v = a;
+    }
+    double sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (uint16_t i = 0; i < cnt; i++) {
+        if (!LC_USE(i)) continue;
+        if (fabs((double)s_v[i] - f.anchor_v) <= LTIC_ANCHOR_WIN_V) {
+            double tt = LC_T(i), vv = (double)s_v[i];
+            sx += tt; sy += vv; sxx += tt * tt; sxy += tt * vv; f.anchor_n++;
+        }
+    }
+    double denom = (double)f.anchor_n * sxx - sx * sx;
+    if (f.anchor_n >= 5 && fabs(denom) > 1e-9) {
+        double dvdt = ((double)f.anchor_n * sxy - sx * sy) / denom;  /* V/s */
+        if (fabs(dvdt) > 1e-6) f.dvdt = dvdt;
+    }
+    /* the scatter about the fitted curve, in the voltage domain - the
+     * linearised domain stretches with Vsat, so two fits are compared here */
+    if (best_vsat > 0.0) {
+        double sse = 0.0; int m = 0;
+        for (uint16_t i = 0; i < cnt; i++) {
+            if (!LC_USE(i)) continue;
+            const double pred = best_vsat * (1.0 - exp(-(best_a + best_b * LC_T(i))));
+            const double e = (double)s_v[i] - pred;
+            sse += e * e; m++;
+        }
+        if (m > 0) f.rms_mv = 1000.0 * sqrt(sse / (double)m);
+    }
+    #undef LC_USE
+    #undef LC_T
+    return f;
+}
+/* THE LARGEST LOCAL SLOPE THE ANCHOR CAN HAVE ON THIS TRANSIT, ns/V (build 79).
+ *
+ * On V = Vsat(1 - e^(-phi/tau)) the slope dphi/dV = tau/(Vsat - V) rises with
+ * V. Over LC's band [a, b] - the 10 % and 90 % points of the swept span, the
+ * stretch range_ns is measured over - its average is
+ *     tau/(b - a) * ln((Vsat - a)/(Vsat - b)),
+ * so the anchor's slope (at Va) over that average is
+ *     r = (b - a) / ((Vsat - Va) * ln((Vsat - a)/(Vsat - b))),
+ * whatever tau and the sweep rate are. A transit that runs well past the
+ * anchor gives r < 1: 0.81 on the reference board (0.80..3.22 V, Vsat 3.29 V).
+ * One that ends not far above it gives r > 1, and nothing is wrong:
+ * Dan Wiering's V3, with the hold capacitor moved onto PA1, swept 0.98..2.43 V
+ * in LC's 300 s (Vsat 3.04 V, tau 1.47 us at 6.00 ns/s - the counter gives
+ * 6.003 over the transit), r = 1.12 - and its anchor slope, 1339.5 ns/V
+ * against an average of 1172.6, 1.14 times it, was refused by build 78 as
+ * impossible and replaced by the average: the detector's ns/V 12 % low. His
+ * LC log is that one ramp, sample by sample, to a few mV all along the band;
+ * the bound below keeps the slope (1569 ns/V).
+ *
+ * The bound is the average times the larger of 1 and r * LC_SLOPE_TOL: what the
+ * ramp gives here, with room for the fit's own error (a straight line through
+ * +-LTIC_ANCHOR_WIN_V of a curve, the Vsat scan's 10 mV steps, the ADC's
+ * noise), and never tighter than build 78's bound - a slope that passed there
+ * passes here. That floor is not only caution: real ramps are not exactly
+ * exponential, and the reference board's good calibration (build 45) measured
+ * 1.01 where r is 0.81. With no Vsat above the band, or an anchor not below
+ * Vsat, the bound is the average alone, as before. r goes to *ratio, 0 when
+ * there is none. */
+#define LC_SLOPE_TOL  1.2
+static double lc_slope_limit(double avg_nsv, double vsat, double anchor_v,
+                             double vlow, double span, double *ratio)
+{
+    if (ratio) *ratio = 0.0;
+    const double a = vlow + 0.10 * span, b = vlow + 0.90 * span;
+    if (!(avg_nsv > 0.0) || !(span > 0.0) || !(vsat > b) || !(vsat > anchor_v))
+        return avg_nsv;
+    const double l = log((vsat - a) / (vsat - b));
+    if (!(l > 0.0)) return avg_nsv;
+    const double r = (b - a) / ((vsat - anchor_v) * l);
+    if (ratio) *ratio = r;
+    const double k = r * LC_SLOPE_TOL;
+    return (k > 1.0) ? avg_nsv * k : avg_nsv;
+}
+/* ---- end of LC MATHS ---- */
+
 #ifdef GPSDO_PICDIV
 /* The GPS reference as LC's arms need it (build 68): a fix AND this second's
  * pulse, as the control task asks before its own arms (REF_PPS_FRESH_MS).
@@ -1053,14 +1392,49 @@ static void do_ltic_calibrate(void)
      * ================================================================== */
     static float    s_v[300];
     static uint16_t s_t[300];
-    uint16_t cnt = 0, railed = 0;
+    /* ...and beside each sample the receiver's sawtooth for the same pulse
+     * (build 79, see lc_fit_ramp()): s_qok when the pair can be used - the
+     * reading is a new one, this pulse's own, and its qErr the receiver's. */
+    static float    s_q[300];
+    static bool     s_qok[300];
+    uint16_t cnt = 0, railed = 0, paired = 0;
     float v_prev = -1.0f, vlow = 3.3f, vhigh = 0.0f;
     int consec_rail = 0;
     bool saturated = false;
 
+    /* The counter over the transit (build 79, see LcRateTrace): a point a
+     * second, from TIM2's cumulative count when it matches the last
+     * validated pulse. */
+    static LcRateTrace rate_trace;
+    rate_trace.start(0, 0, false);
+    if (xSemaphoreTake(xFreqMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        rate_trace.start(gFreq.fcount64, gFreq.ppscount,
+                         gFreqSnap.fcount64 == gFreq.fcount64 &&
+                         gFreqSnap.ppscount == gFreq.ppscount);
+        xSemaphoreGive(xFreqMutex);
+    }
+    unsigned ramp_elapsed = 0;
+    ltic_reading_t rd;
+    ltic_reading_get(&rd);
+    uint32_t rd_seq = rd.seq;
+
     for (uint16_t t = 1; t <= LTIC_CAL_SECS; t++) {
         wait_secs_pwm(1, ramp_pwm);
-        float v = g_ltic_voltage;
+        ramp_elapsed = t;
+        if (rate_trace.consistent) {
+            if (xSemaphoreTake(xFreqMutex, 0) == pdTRUE) {
+                rate_trace.add(gFreq.fcount64, gFreq.ppscount,
+                               gFreqSnap.fcount64 == gFreq.fcount64 &&
+                               gFreqSnap.ppscount == gFreq.ppscount);
+                xSemaphoreGive(xFreqMutex);
+            } else {
+                rate_trace.missed++;
+            }
+        }
+        ltic_reading_get(&rd);
+        const bool rd_new = (rd.seq != rd_seq);
+        rd_seq = rd.seq;
+        float v = rd.volts;
         if (v >= 3.28f || v <= 0.02f) {
             railed++;
             /* end-of-transit: sustained rail (either end) after real data */
@@ -1069,7 +1443,14 @@ static void do_ltic_calibrate(void)
         }
         consec_rail = 0;
         if (v_prev >= 0.0f && fabsf(v - v_prev) <= 0.002f) continue;   /* dedup steps */
-        if (cnt < 300) { s_v[cnt] = v; s_t[cnt] = t; cnt++; }
+        bool stored = false;
+        if (cnt < 300) {
+            s_v[cnt] = v; s_t[cnt] = t;
+            s_q[cnt]   = rd.qerr_ns;
+            s_qok[cnt] = rd_new && !rd.kept && rd.qerr_ok;
+            if (s_qok[cnt]) paired++;
+            cnt++; stored = true;
+        }
         if (v < vlow)  vlow  = v;
         if (v > vhigh) vhigh = v;
         v_prev = v;
@@ -1080,7 +1461,10 @@ static void do_ltic_calibrate(void)
          * verified. */
         OUT_SERIAL.print("LC: t="); OUT_SERIAL.print((int)t);
         OUT_SERIAL.print("s V="); OUT_SERIAL.print(v, 3);
-        OUT_SERIAL.print("V n="); OUT_SERIAL.println((int)cnt);
+        OUT_SERIAL.print("V n="); OUT_SERIAL.print((int)cnt);
+        /* ...and the pulse's qErr when it pairs, for the same off-line fit */
+        if (stored && s_qok[cnt - 1]) { OUT_SERIAL.print(" q="); OUT_SERIAL.print(rd.qerr_ns, 1); }
+        OUT_SERIAL.println();
     }
     if (railed > 0) {
         OUT_SERIAL.print("LC: note "); OUT_SERIAL.print((int)railed);
@@ -1088,6 +1472,48 @@ static void do_ltic_calibrate(void)
     }
     OUT_SERIAL.print("LC: collected "); OUT_SERIAL.print((int)cnt);
     OUT_SERIAL.print(" samples"); OUT_SERIAL.println(saturated ? " (transit complete: top saturation)" : "");
+
+    /* THE RATE THE TRANSIT RAN AT (build 79). The last pulse's count closes
+     * the trace; its two ends give a rate, the line through it a better one
+     * (lc_select_rate()), and the 100 s figure from before the arm stays when
+     * the trace gives neither. */
+    {
+        uint64_t count1 = 0;
+        uint32_t pps1   = 0;
+        if (xSemaphoreTake(xFreqMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            count1 = gFreq.fcount64;
+            pps1   = gFreq.ppscount;
+            rate_trace.add(count1, pps1, gFreqSnap.fcount64 == count1 &&
+                                         gFreqSnap.ppscount == pps1);
+            xSemaphoreGive(xFreqMutex);
+        } else {
+            rate_trace.reject("the counter could not be read at the end");
+        }
+        double ends = 0.0, line = 0.0;
+        const char *why_ends = lc_validate_endpoint(rate_trace, count1, pps1,
+                                                    ramp_elapsed, ends);
+        const char *why_line = why_ends ? why_ends
+                             : lc_select_rate(rate_trace, (unsigned)(pps1 - rate_trace.pps0),
+                                              ends, line);
+        const double before = phase_rate;
+        if (!why_ends) {
+            phase_rate    = why_line ? ends : line;
+            rate_measured = true;
+            OUT_SERIAL.print("LC: sweep rate "); OUT_SERIAL.print(phase_rate, 3);
+            OUT_SERIAL.print(" ns/s over "); OUT_SERIAL.print((int)(pps1 - rate_trace.pps0));
+            OUT_SERIAL.print(" s, from the counter: ");
+            if (why_line) { OUT_SERIAL.print("its two ends (the line through it: ");
+                            OUT_SERIAL.print(why_line); OUT_SERIAL.print(")"); }
+            else          { OUT_SERIAL.print("the line through it"); }
+            OUT_SERIAL.print("; before the arm "); OUT_SERIAL.print(before, 2);
+            OUT_SERIAL.println(" ns/s");
+        } else {
+            OUT_SERIAL.print("LC: the counter gave no sweep rate (");
+            OUT_SERIAL.print(why_ends);
+            OUT_SERIAL.print(") - keeping the one from before the arm, ");
+            OUT_SERIAL.print(phase_rate, 2); OUT_SERIAL.println(" ns/s");
+        }
+    }
 
     if (cnt < LTIC_CAL_MIN_POINTS) {
         OUT_SERIAL.println("LC: ERROR too few points — aborting, params unchanged");
@@ -1149,72 +1575,85 @@ static void do_ltic_calibrate(void)
      * self-adapting per board with no configuration. Falls back to the ramp
      * midpoint if the fit fails. */
     int anchor_n = 0;
+    double fit_vsat = 0.0;            /* the fit's Vsat, for the slope's bound */
     {
-        /* 1-D Vsat fit: minimise the residual of the linearised charge curve */
-        double best_res = 1e300, best_vsat = 0.0;
-        for (double vs = (double)vhigh + 0.01; vs <= 3.30; vs += 0.01) {
-            double sx = 0, sy = 0, sxx = 0, sxy = 0; int m = 0; bool ok = true;
-            for (uint16_t i = 0; i < cnt; i++) {
-                double v = (double)s_v[i];
-                if (v >= vs) { ok = false; break; }
-                double y = -log(1.0 - v / vs), x = (double)s_t[i];
-                sx += x; sy += y; sxx += x * x; sxy += x * y; m++;
+        /* The fit is lc_fit_ramp() (LC MATHS above): first as up to build 78,
+         * on every sample; then (build 79), when nearly every sample has its
+         * qErr and the rate was measured, on those samples twice - as they
+         * are, and with the sawtooth taken out of the time axis - and the
+         * second is used only if it leaves less scatter about the curve. */
+        lc_ramp_fit_t fit = lc_fit_ramp(s_v, s_t, cnt, NULL, NULL, 0.0, vlow, vhigh, span);
+        if (!g_qerr_enable) {
+            OUT_SERIAL.println("LC: sawtooth correction off (SAW 0) - ramp fitted as read");
+        } else if (!rate_measured || fabs(phase_rate) <= 0.1) {
+            OUT_SERIAL.println("LC: sweep rate not measured - ramp fitted as read");
+        } else if (paired < LTIC_CAL_MIN_POINTS || (unsigned)paired * 10u < (unsigned)cnt * 9u) {
+            OUT_SERIAL.print("LC: only "); OUT_SERIAL.print((int)paired);
+            OUT_SERIAL.print(" of "); OUT_SERIAL.print((int)cnt);
+            OUT_SERIAL.println(" samples have their qErr - ramp fitted as read");
+        } else {
+            const double rate_signed = falling ? -fabs(phase_rate) : fabs(phase_rate);
+            /* Each fit is a Vsat scan, seconds of soft-double log() on a ramp
+             * that tops out low, at a priority above the GPS task; build 78
+             * ran one. A pause between them lets the tasks below drain their
+             * buffers, and with every sample paired the as-read fit above IS
+             * the paired one, so it is not run again. */
+            vTaskDelay(pdMS_TO_TICKS(50));
+            const lc_ramp_fit_t raw = (paired == cnt) ? fit
+                                    : lc_fit_ramp(s_v, s_t, cnt, s_qok, NULL, 0.0,
+                                                  vlow, vhigh, span);
+            if (paired != cnt) vTaskDelay(pdMS_TO_TICKS(50));
+            const lc_ramp_fit_t cor = lc_fit_ramp(s_v, s_t, cnt, s_qok, s_q, rate_signed,
+                                                  vlow, vhigh, span);
+            const double cor_nsv = (cor.dvdt != 0.0) ? fabs(phase_rate) / fabs(cor.dvdt) : 0.0;
+            const bool cor_ok = cor.vsat > 0.0 && cor.rms_mv >= 0.0 &&
+                                (falling ? cor.dvdt < 0.0 : cor.dvdt > 0.0) &&
+                                cor_nsv > 20.0 && cor_nsv < 5000.0;
+            if (cor_ok && raw.rms_mv >= 0.0 && cor.rms_mv <= raw.rms_mv) {
+                OUT_SERIAL.print("LC: sawtooth taken out of the ramp's time axis - ");
+                OUT_SERIAL.print((int)paired); OUT_SERIAL.print(" samples, scatter ");
+                OUT_SERIAL.print(raw.rms_mv, 2); OUT_SERIAL.print(" -> ");
+                OUT_SERIAL.print(cor.rms_mv, 2); OUT_SERIAL.println(" mV");
+                fit = cor;
+            } else if (cor_ok) {
+                OUT_SERIAL.print("LC: the sawtooth correction left more scatter (");
+                OUT_SERIAL.print(raw.rms_mv, 2); OUT_SERIAL.print(" -> ");
+                OUT_SERIAL.print(cor.rms_mv, 2); OUT_SERIAL.println(" mV) - ramp fitted as read");
+            } else {
+                OUT_SERIAL.println("LC: the sawtooth-corrected fit failed - ramp fitted as read");
             }
-            if (!ok || m < 5) continue;
-            double den = (double)m * sxx - sx * sx;
-            if (fabs(den) < 1e-9) continue;
-            double B = ((double)m * sxy - sx * sy) / den;
-            double A = (sy - B * sx) / (double)m;
-            double res = 0.0;
-            for (uint16_t i = 0; i < cnt; i++) {
-                double v = (double)s_v[i];
-                if (v >= vs) continue;
-                double y = -log(1.0 - v / vs), x = (double)s_t[i];
-                double e = y - (A + B * x); res += e * e;
-            }
-            if (res < best_res) { best_res = res; best_vsat = vs; }
         }
-        /* anchor = 0.632·Vsat if the fit succeeded and it lies in the swept
-         * band; otherwise the measured ramp midpoint */
-        double anchor_v = (double)vlow + 0.5 * span;   /* fallback */
-        if (best_vsat > 0.0) {
-            double a = 0.63212 * best_vsat;
-            if (a >= (double)vlow + 0.05 && a <= (double)vhigh - 0.05) anchor_v = a;
+        anchor_n = fit.anchor_n;
+        fit_vsat = fit.vsat;
+        if (fit.dvdt != 0.0) {
+            nsv      = fabs(phase_rate) / fabs(fit.dvdt);
+            zero_off = fit.anchor_v;                       /* anchored (measured) */
         }
-        double sx = 0, sy = 0, sxx = 0, sxy = 0;
-        for (uint16_t i = 0; i < cnt; i++) {
-            if (fabs((double)s_v[i] - anchor_v) <= LTIC_ANCHOR_WIN_V) {
-                double tt = (double)s_t[i], vv = (double)s_v[i];
-                sx += tt; sy += vv; sxx += tt * tt; sxy += tt * vv; anchor_n++;
-            }
-        }
-        double denom = (double)anchor_n * sxx - sx * sx;
-        if (anchor_n >= 5 && fabs(denom) > 1e-9) {
-            double dvdt = ((double)anchor_n * sxy - sx * sy) / denom;  /* V/s */
-            if (fabs(dvdt) > 1e-6) {
-                nsv      = fabs(phase_rate) / fabs(dvdt);
-                zero_off = anchor_v;                       /* anchored (measured) */
-            }
-        }
-        if (best_vsat > 0.0) {
-            OUT_SERIAL.print("LC: Vsat=");   OUT_SERIAL.print(best_vsat, 3);
-            OUT_SERIAL.print("V  anchor=");  OUT_SERIAL.print(anchor_v, 3);
-            OUT_SERIAL.println("V (0.632xVsat)");
+        if (fit.vsat > 0.0) {
+            OUT_SERIAL.print("LC: Vsat=");   OUT_SERIAL.print(fit.vsat, 3);
+            OUT_SERIAL.print("V  anchor=");  OUT_SERIAL.print(fit.anchor_v, 3);
+            OUT_SERIAL.print("V (0.632xVsat), scatter ");
+            OUT_SERIAL.print(fit.rms_mv, 2); OUT_SERIAL.println(" mV");
         }
     }
-    /* THE ANCHOR SLOPE CANNOT EXCEED THE WHOLE-TRANSIT AVERAGE.
+    /* THE ANCHOR SLOPE IS BOUNDED BY THE TRANSIT.
      *
-     * The two ns/V numbers this routine can produce are not interchangeable
-     * and one of them bounds the other. range_ns/span is the AVERAGE dφ/dV
-     * over the swept band; nsv above is the LOCAL dφ/dV at the anchor. On
-     * the ramp this detector actually is — V = Vsat(1 − e^(−φ/τ)) —
-     * dφ/dV = (τ/Vsat)·e^(φ/τ) rises with φ, so the average over a transit
-     * that reaches past the anchor is taken at a point ABOVE it and is
-     * therefore LARGER. For the geometry here (Vsat 3.29 V, transit
-     * 0.80..3.22 V) the anchor value should be about 0.55 of the average.
-     * A local slope ABOVE the average is not a slope this ramp can have: it
-     * means the ±LTIC_ANCHOR_WIN_V window caught a disturbed stretch and
-     * the fit did not converge.
+     * The two ns/V numbers this routine can produce are not interchangeable.
+     * range_ns/span is the AVERAGE dφ/dV over the swept band; nsv above is the
+     * LOCAL dφ/dV at the anchor. On the ramp this detector actually is —
+     * V = Vsat(1 − e^(−φ/τ)) — dφ/dV = (τ/Vsat)·e^(φ/τ) rises with φ, so which
+     * of the two is larger depends on where the transit lies. One that reaches
+     * well past the anchor has its average taken above it, and the anchor's
+     * slope is SMALLER (0.81 of it on an exponential for the geometry here:
+     * Vsat 3.29 V, transit 0.80..3.22 V, averaged over its 10..90 % band as
+     * range_ns is). One that ends not far above the anchor has its average
+     * taken below it, and the anchor's slope is LARGER. Up to build 78
+     * any slope above the average was refused as impossible; build 79 bounds
+     * it by what the ramp gives over the band actually swept, lc_slope_limit()
+     * in LC MATHS, which says how and is never tighter than the old bound. A
+     * slope above THAT is not a slope this ramp can have: the
+     * ±LTIC_ANCHOR_WIN_V window caught a disturbed stretch and the fit did not
+     * converge.
      *
      * Using such a slope anyway is not harmless: it feeds the SATURATION
      * GUARD in ltic_phase_error_ns(), which sizes the usable band as
@@ -1222,21 +1661,34 @@ static void do_ltic_calibrate(void)
      * fixed physical offset that normally sits inside it can then land
      * outside, reading as railed even though nothing moved, and trigger
      * algorithm 11's phase-capture bridge to re-arm the divider repeatedly
-     * until a landing happens to fall back in range.
+     * until a landing happens to fall back in range. (A right slope above the
+     * average narrows it too, by no more than the bound allows: on Dan
+     * Wiering's board from ±0.80 to ±0.70 V about the anchor, which on that
+     * ramp is still -710..+1440 ns of phase.)
      *
      * So: keep the anchor (the Vsat fit runs over the whole transit and is
      * robust — repeat calibrations of the same detector agree to about
      * 1.2 mV) and replace only the slope, which is the one number fitted
      * from a handful of points. */
     if (nsv > 0.0 && span > 0.05 && range_ns > 0.0) {
-        double avg_nsv = range_ns / (double)span;
-        if (avg_nsv > 0.0 && nsv > avg_nsv) {
+        const double avg_nsv = range_ns / (double)span;
+        double ratio = 0.0;
+        const double lim = lc_slope_limit(avg_nsv, fit_vsat, zero_off, (double)vlow,
+                                          span, &ratio);
+        if (avg_nsv > 0.0 && nsv > lim) {
             OUT_SERIAL.print("LC: anchor slope ");   OUT_SERIAL.print(nsv, 1);
-            OUT_SERIAL.print(" ns/V is above the whole-transit average ");
-            OUT_SERIAL.print(avg_nsv, 1);
-            OUT_SERIAL.println(" — impossible on an exponential ramp; the local fit did not converge.");
+            OUT_SERIAL.print(" ns/V is above what the ramp gives over this transit (at most ");
+            OUT_SERIAL.print(lim, 1);
+            OUT_SERIAL.println(") — the local fit did not converge.");
             nsv = avg_nsv;
             anchor_n = 0;              /* report it as the average, not the anchor */
+        } else if (avg_nsv > 0.0 && nsv > avg_nsv) {
+            OUT_SERIAL.print("LC: anchor slope ");   OUT_SERIAL.print(nsv, 1);
+            OUT_SERIAL.print(" ns/V is above the transit's average ");
+            OUT_SERIAL.print(avg_nsv, 1);
+            OUT_SERIAL.print(", as the ramp gives when the transit ends near the anchor (x");
+            OUT_SERIAL.print(ratio, 2);
+            OUT_SERIAL.println(") - kept.");
         }
     }
     if (nsv <= 0.0 && span > 0.05) {              /* fallback: whole-ramp avg */

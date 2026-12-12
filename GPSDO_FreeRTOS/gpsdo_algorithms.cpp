@@ -1,7 +1,7 @@
 /**
  * gpsdo_algorithms.cpp — Control loop algorithm implementations
  *
- * Part of GPSDO v1.10.77rt
+ * Part of GPSDO v1.10.79rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -2315,20 +2315,33 @@ static mlacc_fit_t s_mla_fit;
  *
  * Runtime rather than const: only the 128 s value was ever derived from a
  * specification and Alan calls the rest arbitrary, so every board will want to
- * adjust them. Editable with MLP, listed by ML, saved with ES ALGO. */
-int32_t g_mlacc_lim[MLACC_LEVELS] = {
-    /* level  0,    2 s */    1850,
-    /* level  1,    4 s */    3200,
-    /* level  2,    8 s */    5300,
-    /* level  3,   16 s */    8450,
-    /* level  4,   32 s */   12200,
-    /* level  5,   64 s */   21050,
-    /* level  6,  128 s */   32350,   /* 126 ns — the one derived value */
-    /* level  7,  256 s */   59700,
-    /* level  8,  512 s */  110300,
-    /* level  9, 1024 s */  210200,
-    /* level 10, 2048 s */  259200,
-};
+ * adjust them. Configured with MLP, saved with ES ALGO.
+ *
+ * The defaults are written once, in MLACC_DEFAULT_LIMITS (build 79): this
+ * table and the automatic one below both start from it, so the two cannot
+ * drift apart - agreed with Zsolt Zsiros in the review of his PR #4. */
+#define MLACC_DEFAULT_LIMITS                                                 \
+    /* level  0,    2 s */    1850,                                          \
+    /* level  1,    4 s */    3200,                                          \
+    /* level  2,    8 s */    5300,                                          \
+    /* level  3,   16 s */    8450,                                          \
+    /* level  4,   32 s */   12200,                                          \
+    /* level  5,   64 s */   21050,                                          \
+    /* level  6,  128 s */   32350,   /* 126 ns — the one derived value */   \
+    /* level  7,  256 s */   59700,                                          \
+    /* level  8,  512 s */  110300,                                          \
+    /* level  9, 1024 s */  210200,                                          \
+    /* level 10, 2048 s */  259200
+int32_t g_mlacc_lim[MLACC_LEVELS] = { MLACC_DEFAULT_LIMITS };
+
+/* Automatic thresholds start from the same defaults and are never saved.
+ * g_mlacc_lim remains the configured MLP table, including legacy records. */
+static int32_t s_mla_auto_lim[MLACC_LEVELS] = { MLACC_DEFAULT_LIMITS };
+
+const int32_t *mlacc_effective_limits(void)
+{
+    return g_mlacc_thr_src == MLACC_THR_STORED ? g_mlacc_lim : s_mla_auto_lim;
+}
 
 /* Static run state. Not user-tunable — that lives in g_mlacc_* above. */
 static int32_t  s_mla_val[MLACC_LEVELS];   /* stored value per level          */
@@ -2417,6 +2430,13 @@ static int32_t  s_mla_last_phase;
  * two such tests agree. */
 static bool     s_mla_locked;   /* algorithm 12 */
 static bool     s_kf_locked;    /* algorithm 13 */
+/* WARM TAKEOVER (build 79, from Zsolt Zsiros's fork of this firmware): set
+ * by the dispatcher when 12 or 13 takes over from a loop that was LOCKED,
+ * from the verdicts above as they stood before the switch cleared them, and
+ * read once by the incoming loop - mla_step()'s restart and kalman_ctl()'s
+ * seeding. Any other restart (CT, C, the span jumper) cancels it. */
+static bool     s_mla_warm_takeover;   /* locked 11/13 -> 12 */
+static bool     s_kf_warm_takeover;    /* locked 11/12 -> 13 */
 
 /* Plain reads of a bool written by the control task. Both consumers are asking
  * "is the loop settled right now", a question whose answer is already one
@@ -2481,6 +2501,10 @@ void algo_request_restart(void)
     s_algo_restart = true;
     s_mla_locked   = false;
     s_kf_locked    = false;
+    /* A restart for any other reason - CT, C, the span jumper - is a cold
+     * one; the dispatcher sets these again after its own call (build 79). */
+    s_mla_warm_takeover = false;
+    s_kf_warm_takeover  = false;
     /* Algorithm 11 also clears its own on its next call; clearing it here as
      * well closes the gap between this call and that one, which is the gap
      * the note above is about. */
@@ -2643,7 +2667,7 @@ static void mlacc_build_sigma(void)
                      * Adjustable per level with MLP if a board wants otherwise. */
                     int32_t units  = (int32_t)(8.0 * sd_test);
                     if (units < 100) units = 100;
-                    g_mlacc_lim[L] = units;
+                    s_mla_auto_lim[L] = units;
                 }
             }
     s_mla_fit.valid = false;
@@ -2690,7 +2714,7 @@ static void mlacc_build_measured(void)
          * always the same kind of number and ML can print them side by side. */
         if (u < 1.0)      u = 1.0;
         if (u > 500000.0) u = 500000.0;
-        g_mlacc_lim[L] = (int32_t)u;
+        s_mla_auto_lim[L] = (int32_t)u;
     }
     s_mla_fit.exponent       = (float)slope;
     s_mla_fit.intercept_log2 = (float)inter;
@@ -2713,6 +2737,9 @@ static double mla_base(uint16_t pwm)
     return s_mla_calm_step ? s_mla_tgt : fine_base(pwm);
 }
 
+static uint32_t trim_last_step_pps = 0;
+static bool trim_step_seen = false;
+
 static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
 {
     static bool s_pol_warned = false;
@@ -2732,11 +2759,19 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
         s_pol_warned = false;
         f_ema = 0.0;
         railed_cnt = 0; arm_holdoff = 0; fll_holdoff = 0; prev_ph = 0;
+        trim_last_step_pps = ppscount;
+        trim_step_seen = true;
         s_mla_returning = false; s_mla_zc_armed = false;
         s_mla_wait = 0; s_mla_ph_sign = 0; s_mla_slew_lsb = 0;
         s_mla_slew_f = 0.0;
         s_mla_quiet = 0; s_mla_post_arm = 0; s_mla_prev_valid = false;
-        start_arm_a12 = true;
+        /* A LOCKED 11 OR 13 HANDS OVER A DIVIDER ALREADY REFERENCED (build
+         * 79, from Zsolt Zsiros's fork). Re-arming it makes a new, quantised
+         * landing, which this loop can answer at once with a clamped level-0
+         * correction; so a warm takeover keeps the divider, and only a cold
+         * (re)start re-references it once, as before. */
+        start_arm_a12 = !s_mla_warm_takeover;
+        s_mla_warm_takeover = false;
         s_mla_last_level = 0; s_mla_last_slope = 0; s_mla_last_phase = 0;
         s_mla_corrections = 0; s_mla_zc_hits = 0; s_mla_armed = 0;
         s_mla_dw_sum = 0.0; s_mla_dw_n = 0; s_mla_dw_a = 0.0;
@@ -2979,6 +3014,10 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
             int32_t d = (int32_t)(pol_f * f_use * lsb_per_hz * 0.5);
             s_mla_quiet = 0;
             set_trend("FLL ");
+            if (clamp_pwm((int32_t)pwm + d) != pwm) {
+                trim_last_step_pps = ppscount;
+                trim_step_seen = true;
+            }
             return clamp_pwm((int32_t)pwm + d);
         }
         s_mla_quiet = 0;
@@ -3150,6 +3189,8 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
                  * different trade from a number being wrong.) */
                 s_mla_locked = false;
                 set_trend("ZC  ");
+                trim_last_step_pps = ppscount;
+                trim_step_seen = true;
                 return clamp_pwm((int32_t)pwm + dz);
             }
         }
@@ -3347,7 +3388,7 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
          * if it never does. Accumulation continues — the state after the
          * crossing is fresh, not stale. */
         (void)sabs;
-        int32_t lim = g_mlacc_lim[level];
+        int32_t lim = mlacc_effective_limits()[level];
         if (calm_near && level < MLACC_CALM_LEVEL)
             lim *= MLACC_CALM_FAST_X;       /* limits are at most 500000 ns */
         bool act = (!s_mla_returning) && (pabs >= lim);
@@ -3578,7 +3619,12 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
      * convergence testing already demonstrated (steps of a few hundred
      * LSB walking f100 home). Damped 0.5, so a mis-scaled CT cannot
      * make it run away. */
-    bool tim2_trim = (s.have100 &&
+    // The sample at the step precedes the output update. Allow one extra PPS
+    // beyond the 100 s window so no pre-step count is used for fine trim.
+    // Unsigned elapsed arithmetic is safe across PPS-counter rollover.
+    const uint32_t trim_age = ppscount - trim_last_step_pps;
+    const bool trim_fresh = !trim_step_seen || trim_age >= 101u;
+    bool tim2_trim = (trim_fresh && s.have100 &&
                       (f_meas > MLACC_TIM2_TRIM_GATE || f_meas < -MLACC_TIM2_TRIM_GATE));
     if (tim2_trim) {
         /* 1 Hz at 10 MHz is 100 ns of phase per second, and lsb_per_ns*100 is
@@ -3697,6 +3743,10 @@ static uint16_t mla_step(uint16_t pwm, uint32_t ppscount)
     set_trend("CORR");
     {
         double target = mla_base(pwm) + dq;
+        if (dq != 0.0) {
+            trim_last_step_pps = ppscount;
+            trim_step_seen = true;
+        }
         g_vctl_fine       = target;
         g_vctl_fine_valid = true;
     }
@@ -3716,6 +3766,8 @@ uint16_t multi_level_accum(uint16_t pwm, uint32_t ppscount)
     double now = fine_base(pwm);
     if (!s_mla_tgt_ok || ppscount != s_mla_out_pps + 1u ||
         now - s_mla_out > 1.0 || s_mla_out - now > 1.0) {
+        trim_last_step_pps = ppscount;
+        trim_step_seen = true;
         s_mla_tgt = s_mla_out = now;
         s_mla_tgt_ok = true;
     }
@@ -3740,6 +3792,11 @@ uint16_t multi_level_accum(uint16_t pwm, uint32_t ppscount)
                               && jump >= -MLACC_CALM_RAMP_MAX)) {
         if (d >  MLACC_CALM_RATE) d =  MLACC_CALM_RATE;
         if (d < -MLACC_CALM_RATE) d = -MLACC_CALM_RATE;
+    }
+    // Calm mode may still be moving the actual output after a target step.
+    if (d != 0.0) {
+        trim_last_step_pps = ppscount;
+        trim_step_seen = true;
     }
     s_mla_out += d;
     g_vctl_fine       = s_mla_out;
@@ -4698,6 +4755,55 @@ uint16_t kalman_ctl(uint16_t pwm, uint32_t ppscount)
     if (!raw) tail = false;
 
     int32_t ph_i    = raw ? (int32_t)(ph + (ph < 0 ? -0.5 : 0.5)) : 0;
+
+    /* WARM TAKEOVER FROM A LOCKED 11 OR 12 (build 79). From Zsolt Zsiros's
+     * fork of this firmware, as it stands there.
+     *
+     * kf_reset() is wide open on purpose: x0..x2 at zero, P00 half the
+     * detector's band, P11 the rate that crosses it in a horizon. Right at
+     * boot. Taking over from algorithm 11 or 12 while it is LOCKED, it is
+     * needlessly ignorant: the first reading is taken whole, but P11 stays
+     * wide, and at the next prediction becomes phase-frequency covariance,
+     * so ordinary second-to-second phase motion is read almost wholly as
+     * frequency. On the handoff in his log ~13.5 ns became ~-12.7 ns/s, and
+     * the slew limiter then spent seconds ramping the DAC after a frequency
+     * error the 100 s counter never had.
+     *
+     * A locked outgoing loop leaves better information than the cold prior:
+     * x0 this second's reading, fresh and valid; x1 the 100 s TIM2 average,
+     * already full, as z_f; x2 zero, as nothing measures aging directly.
+     * P00 the detector's seed variance, P11 (1 ns/s)^2 - one avg100 quantum
+     * - and no cross terms, the two measurements being independent; P22 as
+     * kf_reset() left it. The 100 s TIM2 blank keeps a boxcar holding the
+     * power-on pull-in out of the filter, and this one was gathered under a
+     * locked loop, so it goes too. The pin is held for this one seeding
+     * second; from the next the filter runs as from any other state. With no
+     * full average, or no reading that a locked loop would give (none, or
+     * one below the window), the takeover is cold, as up to build 78. */
+    if (s_kf_warm_takeover) {
+        if (!s.have100 || !raw || tail) {
+            s_kf_warm_takeover = false;          /* a cold start after all */
+        } else if (!fresh) {
+            s_kf_locked = false;                 /* wait for this pulse's own */
+            set_trend("WAIT");
+            return pwm;
+        } else {
+            s_kf_x0 = (double)ph_i;
+            s_kf_x1 = z_f;
+            s_kf_x2 = 0.0;
+            s_kf_P[0][0] = ks.r_seed;
+            s_kf_P[0][1] = s_kf_P[1][0] = 0.0;
+            s_kf_P[0][2] = s_kf_P[2][0] = 0.0;
+            s_kf_P[1][1] = 1.0;                  /* (1 ns/s)^2: one avg100 quantum */
+            s_kf_P[1][2] = s_kf_P[2][1] = 0.0;
+            s_kf_ph_ref  = true;
+            s_kf_f_blank = 0u;
+            s_kf_warm_takeover = false;
+            s_kf_locked  = false;
+            set_trend("KAL ");
+            return pwm;
+        }
+    }
 
     /* ---- DOES THE PHASE MOVE THE WAY TIM2 SAYS IT MUST? -------------------
      *
@@ -6373,13 +6479,41 @@ uint16_t adjustVctlPWM(uint16_t prev_pwm, uint32_t ppscount, uint8_t algo_no)
      * on the command would miss the recall. */
     {
         static uint8_t s_prev_algo = 0xFF;
+        /* The pulse of the call before (build 79). A lock verdict changes
+         * only when its loop steps, and no loop steps in a holdover, test
+         * mode or a calibration - an LA typed then would find the verdict
+         * from before it, over averages that still hold those seconds. So a
+         * takeover is warm only from a loop that stepped on the last pulse. */
+        static uint32_t s_prev_pps = 0u;
+        const bool stepped_last = (ppscount == s_prev_pps + 1u);
+        s_prev_pps = ppscount;
         if (algo_no != s_prev_algo) {
+            const uint8_t prev_algo = s_prev_algo;
             s_prev_algo = algo_no;
+#ifdef GPSDO_LTIC
+            /* A takeover from a LOCKED 11, 12 or 13 is not a cold start
+             * (build 79): the verdicts as they stand now, before the restart
+             * below clears them; see s_kf_warm_takeover. */
+            const bool warm13 = stepped_last && (algo_no == 13u) &&
+                                ((prev_algo == 11u && g_lars_locked) ||
+                                 (prev_algo == 12u && s_mla_locked));
+            const bool warm12 = stepped_last && (algo_no == 12u) &&
+                                ((prev_algo == 11u && g_lars_locked) ||
+                                 (prev_algo == 13u && s_kf_locked));
+#else
+            (void)stepped_last;
+#endif
             /* Restart flag AND the lock verdicts, together — see the note at
              * algo_request_restart(). Here rather than in each algorithm's
              * restart path because this is the one place every change goes
              * through, the CLI and a settings recall at boot included. */
             algo_request_restart();
+#ifdef GPSDO_LTIC
+            s_kf_warm_takeover  = warm13;
+            s_mla_warm_takeover = warm12;
+#else
+            (void)prev_algo;
+#endif
         }
     }
     /* A holdover move is for 10 and 11, which keep an absolute target; every

@@ -40,6 +40,27 @@ disponible por si hay que leer un traceback.
 
 ---
 
+## Un puerto a través de la red (build 79)
+
+El tuner puede llegar a la placa por un puerto serie compartido en la red: con
+ser2net en un ordenador al que está conectada la placa, o con un puente serie en
+un módulo ESP (esp-link, por ejemplo) cableado donde va el HC-06. Elige
+**Network port (ser2net, ESP bridge)…** al final de la lista de puertos, indica
+el host, el puerto TCP y cómo habla el servidor —TCP en bruto (`socket://`) o
+RFC 2217 (`rfc2217://`)— y pulsa **Connect**. La URL también se puede escribir
+directamente en la casilla del puerto: `socket://host:port` o
+`rfc2217://host:port`. Un puerto de red con el que ya se conectó una vez aparece
+desde entonces en la lista tras los puertos de este ordenador, el más reciente
+primero, y una URL escrita se queda en la casilla tras **Refresh**.
+
+Con TCP en bruto, la velocidad del puerto serie se ajusta en el servidor: 57600
+8N1 para el puerto Bluetooth de la placa (PA2/PA3); el puerto USB acepta
+cualquiera. Con RFC 2217 el tuner la ajusta según **Baud**. Si el servidor no
+está, la barra de estado dice por qué, como con un puerto que no se puede abrir.
+Los puertos de red vienen del fork de Zsolt Zsiros (ZsZs73).
+
+---
+
 ## Correspondencia de versiones
 
 El tuner lleva un `TOOL_VERSION` que sigue la versión de firmware para la que se
@@ -88,6 +109,12 @@ la ventana, así que una pestaña nueva nunca se esconde tras unas flechas de
 desplazamiento; cada una se queda en su sitio cuando eliges otra — las filas no
 se intercambian, como hacen las de las pestañas del propio Windows. `Ctrl+Tab`
 y `Ctrl+Shift+Tab` pasan de una a otra.
+
+Bajo las pestañas, una línea de órdenes envía cualquier orden del firmware tal
+como se escribe. Los tres botones junto a ella (build 79) envían `H` —la lista
+de órdenes del firmware— y `RP` y `RR`, que pausan y reanudan el informe de cada
+segundo: una respuesta larga se lee entonces sin líneas del informe entre las
+suyas, y los gráficos y paneles se quedan quietos hasta `RR`.
 
 Todos los grupos de parámetros se leen al conectar, así que los paneles arrancan
 poblados en vez de vacíos — una vez que la placa ha terminado de arrancar. Una

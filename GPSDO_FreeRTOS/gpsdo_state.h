@@ -1,7 +1,7 @@
 /**
  * gpsdo_state.h — Shared application state and FreeRTOS handles
  *
- * Part of GPSDO v1.10.77rt
+ * Part of GPSDO v1.10.79rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -101,6 +101,15 @@ typedef struct {
 
     uint32_t ppscount;
 } FreqSnap_t;
+
+/* PPS intervals whose TIM2 count fell outside 10 MHz +-500 since the last
+ * take (build 79): gpsdo_freq.cpp counts them, the report says so. */
+typedef struct {
+    uint32_t n;                             /* intervals not counted        */
+    uint32_t cnt_min, cnt_max;              /* their counts, 32-bit clamped */
+    uint32_t ms_min, ms_max;                /* their length, MCU clock      */
+} FreqUncounted_t;
+bool freq_take_uncounted(FreqUncounted_t *out);
 
 /* ---- GPS fix data ----------------------------------------------------- */
 typedef struct {
@@ -380,6 +389,16 @@ extern volatile uint32_t g_svin_now_mm;      /* the same in mm (build 77)      *
   /* True from shortly before the next PPS edge until the read after it: the
    * CLI holds its output then (ltic_quiet_now in gpsdo_tasks.cpp). */
   bool ltic_quiet_now(void);
+  /* Each reading with the qErr latched for it, taken together (build 79):
+   * what LC fits its ramp from (ltic_reading_get in gpsdo_tasks.cpp). */
+  typedef struct {
+      uint32_t seq;                         /* bumped at each publication */
+      float    volts;                       /* g_ltic_voltage as published */
+      float    qerr_ns;                     /* the qErr dph subtracts      */
+      bool     qerr_ok;                     /* ...was the receiver's       */
+      bool     kept;                        /* an earlier pulse's reading  */
+  } ltic_reading_t;
+  void ltic_reading_get(ltic_reading_t *out);
 #endif
 /* TIM2 at the last GPS PPS edge, stored by the capture ISR (gpsdo_isr.cpp)
  * for a reader that must not touch CCR3 itself. */

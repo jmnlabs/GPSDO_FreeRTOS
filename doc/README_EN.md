@@ -1,4 +1,4 @@
-# GPSDO v1.10.77rt
+# GPSDO v1.10.79rt
 
 **English** | [Polski](README_PL.md) | [Español](README_ES.md)
 
@@ -17,7 +17,7 @@ on the STM32 BlackPill platform (WeAct F411CE / F401CCU6).
 | Programming assistants | **Claude Opus 5 (Anthropic) · GLM-5.3 Max (Z.ai) · Qwen3.8-Max** |
 | Measurement and field testing, algorithms 10–12 | **Dan Wiering** — rubidium-referenced ADEV runs that found the algorithm-10 limit cycle, settled the `FA` damping question, reported the ACQ lock-up, and established the algorithm-11 comparison; now shaking down algorithm 12 |
 | ILI9486 / ILI9488 support — the push to implement it; and the PC tuner grew out of a monitoring script he assembled with Claude | **lucido** (EEVBlog forum) |
-| Field fixes from his fork (build 68): PPS-qualified holdover, `LC` arm-and-wait, per-port telemetry, the GPS tunnel; and the idea of the LM75 | **Zsolt Zsiros** (ZsZs73) — [fork](https://github.com/ZsZs73/GPSDO_FreeRTOS) |
+| Field fixes from his fork (build 68): PPS-qualified holdover, `LC` arm-and-wait, per-port telemetry, the GPS tunnel; and the idea of the LM75. From his fork in build 79: `LC`'s sweep rate from the counter and its sawtooth correction, the warm hand-over to algorithms 12 and 13, the tuner's network port | **Zsolt Zsiros** (ZsZs73) — [fork](https://github.com/ZsZs73/GPSDO_FreeRTOS) |
 | v0.06c author — inspiration for the RTOS port | **André Balsa** — [repository](https://github.com/AndrewBCN/STM32-GPSDO) |
 | Continuous-PI loop (algorithm 11) — original design | **Lars Walenius** (in memoriam) — GPSDO controller shared on the [time-nuts](http://www.leapsecond.com/time-nuts.htm) community and EEVBlog. Extended here with CT auto-calibration, a frequency-led acquisition branch and a picDIV phase-capture bridge. |
 | Multi-level accumulator (algorithm 12) — original design | **Alan Cashin** (MIS42N, EEVBlog forum) — [profile](https://www.eevblog.com/forum/profile/?u=121386) — his Budget GPSDO is the origin of algorithm 12, the zero-crossing correction, the dithered PWM that reaches 24 bits from a short one, and the `CS` self-assessment idea. Implemented here on the LTIC phase detector, with per-level limits made editable because only the 128 s one was ever derived from a specification. |
@@ -287,7 +287,7 @@ matter.
 
 ```
  ┌──────────────────────────────────────────────────┐
- │ GPSDO v1.10.77rt                LMT 14:32:45 Mon │   header: version + local time
+ │ GPSDO v1.10.79rt                LMT 14:32:45 Mon │   header: version + local time
  │                                                  │
  │          1 0 0 0 0 0 0 0 . 0 0 0 0  H z          │   frequency, large font
  │                                                  │
@@ -836,7 +836,7 @@ parameters, which `ES` saves.
 
 | Command | Description |
 |---------|-------------|
-| `LC` | **Self-calibrate** ns/V (local slope), zero-offset (anchored ~1.85 V) and range (auto, ~7 min; prints per-second `t=/V=/n=` diagnostics) |
+| `LC` | **Self-calibrate** ns/V (local slope), zero-offset (anchored ~1.85 V) and range (auto, ~7 min; prints per-second `t=/V=/n=/q=` diagnostics) |
 | `LL` | List all LTIC parameters + current state |
 | `LNV [v]` | Calibration: ns per volt (TIC voltage→time slope) |
 | `LZO [v]` | Calibration: TIC volts at zero phase difference |
@@ -1010,6 +1010,10 @@ sweet spot of this detector (≈0.63·Vsat, the middle of the usable range).
 Schottky drop + pull-down below ~0.05 V, and the ADC rail/wraparound near
 3.3 V (PA1 tolerates 5 V but reads only to ~3.23 V). If a sweep never crosses
 the anchor band, `LC` falls back to the range/span average and says so.
+Since build 79 the rate that turns the slope into ns/V comes from the counter,
+over the seconds of the transit itself, and the ramp is fitted with the
+receiver's sawtooth taken out of its time axis when that leaves less scatter
+(MANUAL 3.3).
 
 ### Resolution
 
@@ -1354,8 +1358,8 @@ settles. Trend shows `ARM` while it is doing this.
 | `MG [v]` | Gain, LSB per ns. 0 derives it from the `CT` calibration |
 | `MR [n]` | Force a correction once level n is reached, whatever the limits say |
 | `MM [0\|1]` | 1 (default): calm — corrections ramp at 1 LSB/s and the frequency term is taken whole from the 128 s level up; 0: the original correction path |
-| `MLP <n> [ns]` | Phase limit for level n; without a value, prints it |
-| `MF [0-3]` | Where the limits come from, independently of `MG`: 0 follow `MG`, 1 stored table, 2 sigma formula, 3 measured |
+| `MLP <n> [ns]` | Stored phase limit for level n, the table `MF 1` uses; without a value, prints it |
+| `MF [0-3]` | Where the limits come from, independently of `MG`: 0 default (sigma formula), 1 stored table, 2 sigma formula, 3 measured; `ML` lists the table in use |
 | `MFT [s]` | `MF 3` only: target seconds between corrections triggered by noise alone (default 3600) |
 | `ML` | List gain, run level and all eleven limits |
 | `ES ALGO` | Save the block to the flash ring (with the rest of the algorithm group) |

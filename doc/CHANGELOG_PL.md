@@ -21,7 +21,29 @@ FreeRTOS. Build 56, pierwszy z numerem w nazwie, zapisywał ją jako
 
 ---
 
-## [v1.10] — wydane 2026-12-01 (build 77) · build 73 wydany 2026-11-24
+## [v1.10] — wydane 2026-12-12 (build 79) · build 77 wydany 2026-12-01 · build 73 wydany 2026-11-24
+
+Build 79, `GPSDO v1.10.79rt`, przejmuje cztery rzeczy z forka Zsolta Zsirosa
+i poprawia to, co wyszło z maili Dana Wieringa i z nocnego logu z V3 autora. `LC` bierze szybkość przemiatania z licznika, z
+sekund samego przejścia, i usuwa piłę odbiornika z rampy, zanim ją dopasuje;
+algorytm 13 przejmujący sterowanie od zablokowanego 11 albo 12 zaczyna od tego,
+co tamta pętla wiedziała, a nie od zera, a algorytm 12 przejmujący je od
+zablokowanego 11 albo 13 zostawia dzielnik taki, jaki jest; tuner zaś otwiera
+port szeregowy przez sieć. `qErr` w raporcie to teraz ten, którym skorygowano
+odczyt detektora, sekundy, których licznik nie mógł użyć, nie są już cichą
+dziurą w logu, a build skompilowany bez obsługi liczb zmiennoprzecinkowych w
+printf mówi o tym przy starcie. `LC` nie odrzuca już właściwego nachylenia
+w punkcie zakotwiczenia na wolnej rampie, pola limitów algorytmu 12 w tunerze
+to tabela zapisana, a trzy drobne poprawki uzgodnione z Zsoltem Zsirosem przy
+jego pull requestach #4 i #5 są w środku. Wydany 2026-12-12.
+
+Build 78, `GPSDO v1.10.78rt`, przejmuje trzy poprawki Zsolta Zsirosa, jego pull
+requesty od #3 do #5. Algorytm 12 nie koryguje już częstotliwości ze zliczenia,
+które wciąż zawiera sekundy sprzed jego własnego ostatniego kroku, co
+w symulacji mogło zamienić skok fazy na ustalonej pętli w godziny ponownego
+uzbrajania; jego tabela limitów zachowuje to, co ustawi `MLP`; a odczyt zegara
+MCU w `SW` nie wychodzi już o około 1000 ppm za wysoki po zgubionym impulsie
+PPS. Działał na płytkach testowych; jego zmiany wychodzą w buildzie 79.
 
 Build 75, `GPSDO v1.10.75rt`, śledzi survey-in do końca. Firmware czytał pola
 wiadomości NAV-SVIN odbiornika ZED-F9T przesunięte o 4 bajty, więc każda
@@ -38,7 +60,7 @@ startowy TFT podaje nazwę odbiornika, a zakładka GNSS tunera śledzi także `G
 wpisany w polu komend. Na prośbę autora dodaje też sygnały ZED-F9 (`GSIG`),
 każdy osobno, w konsoli i na zakładce GNSS tunera, trzyma tunel GPS otwarty do
 `T 0`, odtwarza animację startową tunera w połowie czasu i daje każdemu
-czujnikowi własny wiersz na ekranie startowym TFT. Jeszcze niewydany.
+czujnikowi własny wiersz na ekranie startowym TFT. Wydany w buildzie 77.
 
 Build 74, `GPSDO v1.10.74rt`, poprawia w v1.10 sprawdzenie odbiornika po
 restarcie: po `GR`, a także po ponownej konfiguracji odbiornika, który
@@ -72,6 +94,324 @@ w Windows 10. Odbiornik, który sam straci ustawienia, jest konfigurowany od
 nowa, survey-in dostaje tylko odbiornik, który go przyjmuje, w wiadomości swojej
 generacji, a sam odbiornik jest znajdowany na każdej standardowej prędkości po
 własnych danych.
+
+### Dodane (build 79)
+
+- **`LC` bierze szybkość przemiatania z licznika.** Szybkość, która zamienia
+  nachylenie rampy na ns/V detektora, była odczytywana raz, ze 100-sekundowej
+  średniej częstotliwości z 110 s przed uzbrojeniem: z okna, które nie jest
+  przejściem, z rozdzielczością 1 ns/s — ±8 % przy 6 ns/s, do których dąży
+  `LC`. Teraz `LC` zapisuje stan licznika przy każdym impulsie przejścia, a same
+  zliczenia mówią, jak daleko zaszło przemiatanie: prosta przez nie, gdy zapis
+  jest pełny i prosty, jego dwa końce, gdy prosta nie przejdzie którejś
+  kontroli, a 100-sekundowa wartość, jak dotąd, gdy w zapisie jest dziura albo
+  skok albo przejście trwało krócej niż minutę. Nowy wiersz mówi, czego użyto
+  i ile wynosiła wartość ze 100 s. Szybkość z licznika liczy się jako
+  zmierzona, więc przebieg, w którym szybkość sprzed uzbrojenia była tylko
+  założona, nie kończy się już z tego jednego powodu wynikiem `WEAK`. Z forka
+  Zsolta Zsirosa (ZsZs73), z ostrzejszym limitem kroku zliczenia z sekundy na
+  sekundę: limit z forka przepuszczał skok o dwa
+  zliczenia w środku przejścia jako przemiatanie, a w teście na hoście
+  zmieniało to szybkość o jedną piątą.
+- **`LC` usuwa piłę odbiornika z rampy.** Każda próbka rampy to napięcie przy
+  impulsie, który odbiornik wystawił z odchyłką do dziesięciu nanosekund od
+  prawdziwej sekundy, więc chwila przemiatania, którą reprezentuje, jest
+  przesunięta o tyle samo — przy 6 ns/s o mniej więcej półtorej sekundy,
+  w którąś stronę, losowo. Przy `SAW 1`, zmierzonej szybkości i qErr dla co
+  najmniej 9 próbek na 10 `LC` łączy każdy odczyt z qErr zatrzaśniętym dla
+  tego samego impulsu, dopasowuje rampę na tych próbkach dwa razy — tak, jak
+  je odczytano, i na osi czasu poprawionej o qErr — i zachowuje dopasowanie
+  poprawione, jeśli daje mniejszy rozrzut wokół krzywej. Nowy wiersz mówi,
+  które. Z forka Zsolta Zsirosa.
+- **Algorytm 13 przejmuje od zablokowanego 11 albo 12 na ciepło.** Włączony,
+  gdy algorytm 11 albo 12 był zablokowany, filtr Kalmana startował jak po
+  włączeniu zasilania, nie wiedząc nic: pierwszy odczyt fazy przyjmował w
+  całości, ale zwykły ruch kolejnych sekund brał za częstotliwość — w logu
+  Zsolta 13,5 ns fazy stało się −12,7 ns/s — i DAC jechał potem za błędem
+  częstotliwości, którego licznik nigdy nie widział. Teraz startuje od fazy z
+  tej sekundy i od 100-sekundowej częstotliwości z licznika, którą zablokowana
+  pętla już wypełniła, i pomija 100 s czekania, zanim tej częstotliwości użyje;
+  od następnej sekundy działa jak z każdego innego stanu. Bez pełnej średniej
+  albo bez odczytu fazy start jest zimny, jak dotąd — podobnie jak od pętli,
+  która nie wykonała kroku przy poprzednim impulsie, np. po holdoverze,
+  trybie testowym albo kalibracji, gdy jej werdykt i średnia są starsze niż
+  przełączenie. Z forka Zsolta Zsirosa.
+- **Algorytm 12 przejmuje od zablokowanego 11 albo 13 bez uzbrajania
+  dzielnika.** Start algorytmu 12 uzbraja picDIV raz, jeśli zastana faza jest
+  dalej niż próg akwizycji (`acq_thresh`, domyślnie 100 ns), by odnieść
+  dzielnik od nowa. Przejmując sterowanie od pętli, która była zablokowana,
+  zostawia teraz dzielnik, jaki zostawiła tamta pętla, a ten jest już
+  odniesiony: nowe uzbrojenie dałoby tylko nowe lądowanie do skorygowania.
+  Na ciepło przekazuje tylko pętla, która wykonała krok przy poprzednim
+  impulsie, a każdy inny restart — `CT`, `C`, zworka zakresu — jest zimny,
+  jak dotąd. Z forka Zsolta Zsirosa.
+- **Tuner łączy się przez sieć.** Pole portu przyjmuje oprócz nazwy portu
+  także URL: `socket://host:port` dla portu szeregowego, który ser2net (albo
+  podobny serwer — np. mostek szeregowy na module ESP podłączony w miejsce
+  HC-06) udostępnia jako surowe TCP, `rfc2217://host:port` dla udostępnionego
+  przez RFC 2217. Ostatnia pozycja listy portów, **Network port (ser2net, ESP
+  bridge)…**, pyta o hosta, port TCP i protokół, a port sieciowy, z którym raz
+  się połączono, jest odtąd na liście, najnowszy pierwszy. Z forka Zsolta
+  Zsirosa; pozycja na liście i zapamiętywanie portów są z tego buildu.
+- **Sekundy, których licznik nie mógł użyć, nie są już cichą dziurą.** Raport
+  wychodzi tylko za sekundę, w której TIM2 zliczył 10 MHz z dokładnością do
+  500, więc ciąg sekund, w których tak nie było — bo zabrakło impulsu albo
+  10 MHz na wejściu licznika — widać było w logu tylko jako brak raportów.
+  Pierwszy raport po takim ciągu poprzedza teraz wiersz `PPS: … not counted
+  since the last report` z liczbą zliczeń i długością odcinków według zegara
+  MCU: jeden odcinek ok. 6000 ms i 60 000 000 zliczeń to pięć brakujących
+  impulsów, kilka po ok. 1000 ms ze zliczeniami bliskimi zera to brakujące
+  10 MHz. Tylko w raporcie czytelnym dla człowieka (`RH`); `RD` czytają
+  programy. Powodem były dwie
+  pięciosekundowe dziury w nocnym logu z V3 autora, każda tuż przed tym, jak
+  detektor wszedł w nasycenie i dzielnik trzeba było uzbroić ponownie.
+- **Build bez printf dla liczb zmiennoprzecinkowych mówi o tym przy starcie.**
+  Skompilowany bez Tools → C Runtime Library → Newlib Nano + Float
+  Printf/Scanf firmware działa, a jego raport wygląda dobrze, bo sam składa
+  swoje liczby, ale odpowiedzi, które wypisują liczby przez printf — `LB`,
+  `CS`, `KR`/`KQ`, raport filtru Kalmana — mają puste miejsca tam, gdzie
+  powinny być liczby. Przy starcie firmware próbuje teraz jednej konwersji i,
+  jeśli się nie uda, wypisuje `WARNING: built without float printf`
+  z ustawieniem do zmiany. Znalazł to Dan Wiering, któremu `LB` wypisywało
+  puste kolumny.
+
+### Naprawione (build 79)
+
+- **`qErr` w raporcie to ten, którym skorygowano odczyt.** Z `dph` piła
+  odbiornika jest usuwana qErr zatrzaśniętym dla jego własnego impulsu, ale
+  `qErr` wypisywany obok był najnowszym z odbiornika, a TIM-TP dla
+  następnego impulsu często przychodzi, zanim raport wyjdzie: kolumna była
+  wtedy o impuls przed fazą obok niej, a logu, w którym te dwie wartości do
+  siebie nie pasują, nie da się sprawdzić. Widać to było w logach z V3 autora
+  i z płytki Dana Wieringa. Teraz jest to wartość zatrzaśnięta. Bez detektora
+  nie ma zatrzasku i wypisywana jest najnowsza, jak dotąd.
+- **`LC` zachowuje nachylenie w punkcie zakotwiczenia, które rampa naprawdę
+  ma.** Na rampie detektora nachylenie w ns/V rośnie ku górze, więc nachylenie
+  w punkcie zakotwiczenia jest mniejsze od średniej z przejścia tylko wtedy,
+  gdy przejście sięga daleko ponad ten punkt. Przejście, które kończy się
+  niedaleko nad nim — na wolniejszej rampie, po niskim lądowaniu — ma
+  nachylenie w tym punkcie większe od średniej, a `LC` brało to za
+  dopasowanie, które się nie zbiegło, i zostawiało średnią. Widać to było na
+  V3 Dana Wieringa po przeniesieniu kondensatora podtrzymującego na PA1: log
+  jego `LC` to, próbka po próbce, jedna rampa (Vsat 3,04 V, τ 1,47 µs,
+  przejście od 0,98 do 2,43 V w 300 s), na której nachylenie
+  w punkcie zakotwiczenia, 1339,5 ns/V, to 1,14 średniej, 1172,6 — więc ns/V
+  detektora brane było o 12 % za nisko, przy każdym uruchomieniu. Granica to
+  teraz to, co rampa daje na faktycznie przemiecionym paśmie, z zapasem 20 %,
+  i nigdy poniżej średniej: nachylenie, które przechodziło wcześniej,
+  przechodzi i teraz, a o połowę większe od nachylenia rampy jest nadal
+  odrzucane — błąd, dla którego build 45 dodał to sprawdzenie. Gdy nachylenie
+  powyżej średniej zostaje, `LC` mówi o tym osobnym wierszem.
+- **Pola limitów algorytmu 12 w tunerze to tabela zapisana.** Od buildu 78
+  firmware ma dwie tabele: zapisaną, którą ustawia `MLP` i której używa
+  `MF 1`, oraz automatyczną przy `MF 0`, `2` i `3`. Tuner wypełniał pola z `ML`
+  przy połączeniu — tabelą w użyciu, czyli automatyczną — i z `MLP n` przy
+  Read all, więc pola mogły pokazywać jedną albo drugą, a Send limits zaraz po
+  połączeniu kopiowało wartości automatyczne do tabeli zapisanej. Teraz pola
+  są czytane przez `MLP 0`…`MLP 10`, przy połączeniu tak samo jak przy Read
+  all, a wiersze `ML` niczego nie wypełniają; odczyt przy połączeniu trwa ok.
+  1,5 s dłużej. Obiecane w przeglądzie PR #4 Zsolta Zsirosa.
+- **Licznik narastający w raporcie RD drukuje się dobrze.** Czwarta kolumna
+  raportu z tabulatorami, suma cykli 10 MHz z licznika, była drukowana jako
+  górne i dolne słowo 32-bitowe obok siebie: hi · 10^10 + lo zamiast
+  hi · 2^32 + lo. Dobrze tylko poniżej 2^32 — a suma przekracza to ok. siedem
+  minut po starcie i odtąd skakała o 5 705 032 704 przy każdym przepełnieniu
+  TIM2, co 429,5 s. Znalezione w logu `LC` Dana Wieringa. Źle był tylko
+  wydruk: sam licznik i wszystko, co z niego korzysta, łącznie z szybkością
+  przemiatania `LC` z licznika, były dobre. W starszym logu prawdziwa wartość
+  to ⌊x / 10^10⌋ · 2^32 + (x mod 10^10) (instrukcja, 6).
+
+### Zmienione (build 79)
+
+- **Wiersze `LC` mówią więcej.** W trakcie przejścia każdy wiersz
+  `LC: t=… V=… n=…` kończy się ` q=…`, qErr impulsu, gdy odczyt go ma, żeby log
+  dało się dopasować ponownie poza płytką; wiersz `Vsat` kończy się rozrzutem
+  dopasowania wokół krzywej, w mV.
+- **Rozładowanie detektora następuje później, niż mówił komentarz.** Komentarz
+  w odczycie detektora umieszczał rozładowanie PA1 ok. 0,2 ms po zboczu; na
+  oscyloskopie Dana Wieringa wypada 0,65–0,88 ms po nim, gdy odczyt i jego
+  dopasowanie są już gotowe. Zmienia się tylko komentarz.
+- **Rozdział o rozwiązywaniu problemów w instrukcji** mówi, że build bez
+  printf dla liczb zmiennoprzecinkowych wypisuje w miejscu liczb także puste
+  miejsca, nie tylko `?` albo śmieci, i wymienia ostrzeżenie przy starcie.
+- **W instrukcji opis poszukiwań zakłóceń (10.2).** Jak Dan Wiering znalazł,
+  którędy na jego V3 wchodziły do detektora szpilki i wzór co trzeciej
+  próbki — ścieżką do PA1, sterowaną przez kilkaset omów, z samymi
+  pikofaradami pinu na końcu — i co je usunęło: 1 nF od PA1 do pinu masy
+  Black Pilla, tuż przy pinach — najlepiej sam kondensator podtrzymujący
+  detektora przeniesiony na pin, przy którym żadna próbka nie odpada — a potem
+  `LC` od nowa. Z tych samych poszukiwań: podłączyć każdy pin masy modułu.
+  Streszczone za jego zgodą; odsyłają do tego 3.3 i tabela rozwiązywania
+  problemów. Na V3 autora ten sam 1 nF przy PA1 zmniejszył szum fazy
+  w zablokowanej pętli z 6,4 do 1,4 ns. Z kondensatorem na pinie zmostkowanie
+  rezystora szeregowego zostawia sam 1 kΩ detektora: rampa jest o 45 % bardziej
+  stroma (z 1340 do 924 ns/V na V3 Dana), a na płytce autora szum odczytu z
+  sekundy na sekundę spadł o jedną czwartą.
+- **Przyciski obok wiersza poleceń tunera** to `H`, `RP` i `RR`: lista
+  poleceń firmware'u oraz wstrzymanie i wznowienie raportu, żeby długą
+  odpowiedź czytać bez wierszy raportu między jej wierszami. `LL`, `FA`, `SAW`
+  i `WU`, które były tam dotąd, czyta się na ich zakładkach albo wpisuje.
+- **Dwie poprawki do PR #4 Zsolta Zsirosa i jedna do jego PR #5**, uzgodnione
+  w przeglądach. Domyślne limity algorytmu 12 są zapisane raz
+  (`MLACC_DEFAULT_LIMITS`) i od nich zaczynają obie tabele, zapisana
+  i automatyczna, więc nie mogą się rozjechać; wartości są te same co
+  w buildzie 78. `MLP n v` odpowiada tak jak `MLP n`: `configured lim[n]=…ns
+  (… units over …s)`. A `SW` zachowuje wynik zegara MCU z ostatniego pełnego
+  okna 1024 s, gdy impuls zginie albo zostanie obsłużony z opóźnieniem: okno
+  zaczyna się od nowa, ale `SW` nie pisze już `measuring` przez kolejne
+  17 minut — do buildu 78 wystarczał impuls obsłużony 300 ms za późno, gdy
+  kasowanie flasha wstrzymało zadanie częstotliwości.
+
+### Weryfikacja (build 79)
+
+- `lcmaths_test` (nowy, w `tools/hosttests`) uruchamia nowe obliczenia `LC`,
+  wyjęte z `gpsdo_control.cpp` w obecnej postaci, na zapisach licznika
+  zrobionych tak, jak robi je TIM2, i na rampach RC odczytanych tak, jak czyta
+  je płytka. Na czystym przejściu 250 s szybkość z prostej jest w najgorszym
+  razie 0,077 ns/s od prawdziwej, z końców 0,33 ns/s, a ze 100-sekundowej
+  średniej, której używał build 78, 0,89 ns/s. Pojedyncza brakująca sekunda
+  nie psuje prostej; brak co dziesiątej sekundy, pięciosekundowa przerwa,
+  skok o dwa zliczenia w którąś stronę, zliczenie odczytane nie przy
+  zweryfikowanym impulsie, szybkość zmieniająca się w połowie i przejście za
+  krótkie na prostą są odrzucane albo dają powrót do zapasowej wartości tak,
+  jak powinny. Rampa dopasowana tak, jak ją odczytano, to co do bitu
+  dopasowanie buildu 78 we wszystkich 30 rampach; po usunięciu piły rozrzut
+  spada średnio z 7,7 do 1,1 mV i jest mniejszy we wszystkich 60. Przy
+  przejściu opadającym, gdy odcinek się skraca, spada z 8,4 do 1,1 mV —
+  a przy odwrotnym znaku szybkości podwoiłby się, do 16,8.
+- `switch.sh` (nowy, obok `disturb.sh`) przełącza algorytmy w chwili
+  t = 20 000 s na plancie z nocy 29.09 (`LOOPSIM_SWITCH`, nowe w `loopsim`),
+  po trzy ziarna na przełączenie, i podsumowuje dziesięć minut po nim. Z
+  zablokowanego 11 na 13 największy ruch DAC to 10,6–21,3 LSB wobec
+  19,5–46,4 w buildzie 78, a najgorsza faza 2,0–2,2 ns wobec 2,0–4,1;
+  z zablokowanego 12 na 13 10,7–22,2 LSB wobec 25,4–47,7 i 2,9–7,2 ns wobec
+  2,9–9,2. Przełączenia na 12 wychodzą w obu buildach tak samo: pętle
+  przekazują fazę głęboko wewnątrz progu akwizycji, gdzie build 78 też nie
+  uzbrajał.
+- `tuner_url_test.py` (nowy) uruchamia wątek portu szeregowego tunera, wyjęty
+  z `gpsdo_tuner.py`, na udawanych portach: `socket://` i `rfc2217://`
+  otwierają się przez obsługę URL w pyserial, nazwa portu jak dotąd, przez
+  każdy wraca wiersz z płytki i wychodzi polecenie, a URL, którego pyserial
+  nie przyjmuje, albo mostek, którego nie ma, kończą się stanem
+  `disconnected` z podaną przyczyną. Funkcje pomocnicze listy portów składają
+  URL z tego, co podano w oknie — także z hosta wpisanego jako host:port
+  i z adresów IPv6 — odrzucają to, co się nie nadaje, pamiętają porty,
+  z którymi się połączono, najnowszy pierwszy i każdy raz, i dają URL-e, które
+  własny parser pyserial odczytuje tak samo: 55 sprawdzeń. Listę i okno
+  wypróbowano w samym tunerze, na Qt bez ekranu.
+- `lcmaths_test` ma 14 sprawdzeń więcej, dla granicy nachylenia w punkcie
+  zakotwiczenia. Na 24 rampach jak u Dana Wieringa, z czego sześć opadających,
+  dopasowane nachylenie mieści się w 3 % nachylenia samej rampy, jest
+  powyżej średniej z przejścia we wszystkich 24 — tam, gdzie build 78 je
+  odrzucał — i granica zostawia je we wszystkich 24, a o połowę większe od
+  nachylenia rampy nadal odrzuca. Na przejściu sięgającym daleko ponad punkt
+  zakotwiczenia granica jest średnią co do bitu, a bez Vsat powyżej pasma albo
+  bez Vsat w ogóle też jest średnią. Na próbkach z logu `LC` samego Dana
+  matematyka buildu 79 daje granicę 1569 ns/V i zostawia jego nachylenie;
+  licznik w tym logu daje szybkość przemiatania 6,003 ns/s wobec 6,00, których
+  użyło LC.
+- `uptime_test` (w `tools/`) śledzi wynik zegara MCU po zgubionym impulsie
+  i po impulsie obsłużonym 300 ms za późno: wynik nie znika, a na kodzie
+  buildu 78 znikał na 1024 i 1023 s, i przez cały czas mieści się w 2 ppm od
+  prawdziwego.
+- `report_test` obejmuje też `su64()` z raportu: jedenaście wartości, w tym
+  2^32 i 2^64 − 1, zapisanych tak, jak zapisuje je `%llu` samego hosta,
+  i jedna sekunda przez przepełnienie TIM2 odczytana jako 10 000 000 zliczeń.
+  `su64()` z buildu 78 trafia w 4 z 11.
+- `tuner_limits_test.py` (nowy) uruchamia czytnik pól limitów z tunera na
+  wierszach zrobionych z formatów samego firmware'u: odpowiedź `MLP` wypełnia
+  swoje pole — tego buildu i sprzed buildu 78 — wiersze `ML` są przejmowane
+  i niczego nie wypełniają, inne wiersze zostają w spokoju, a odczyt przy
+  połączeniu pyta o `MLP 0`…`MLP 10`, nie o `ML`: 30 sprawdzeń. Wypróbowane
+  też w samym tunerze, na Qt bez ekranu.
+- Symulacja pętli każdego algorytmu z osobna nie zmienia się co do bitu,
+  podobnie `algoswitch`; symulacja algorytmu 12 na nocy z 27.09 daje to samo
+  przed zapisaniem domyślnych limitów raz i po nim.
+- `spansim`, `livestore` i `railwatch` znów się linkują: brakowało im czterech
+  zmiennych globalnych dodanych we wcześniejszych buildach.
+- Wszystkie konfiguracje kompilują się czysto w sprawdzeniu hosta; wszystkie
+  30 zestawów testów na hoście przechodzi.
+- Przed wydaniem przejrzane, kod i dokumenty osobno. Przegląd znalazł
+  176-bajtowy bufor nowego wiersza na stosie zadania wyświetlacza — w tej
+  ramce dwadzieścia bajtów już raz położyło to zadanie — teraz statyczny, więc ramka nie jest większa niż w buildzie 78; werdykt blokady,
+  który po holdoverze, trybie testowym albo kalibracji mógł być starszy niż
+  przełączenie — przejęcie jest teraz ciepłe tylko od pętli, która wykonała
+  krok przy poprzednim impulsie; i skany Vsat w `LC` — na rampie, która
+  kończy się nisko, nawet po kilka sekund każdy, z priorytetem wyższym niż
+  zadanie GPS — trzy tam, gdzie build 78 robił jeden: teraz o jeden mniej,
+  gdy każda próbka ma swój qErr, z przerwą między nimi. Pamięć statyczna
+  rośnie o ok. 3 KB, głównie zapis licznika w `LC` i qErr jego odczytów,
+  a najgłębsza ramka zadania sterowania w `LC` o ok. 120 bajtów, z dużym
+  zapasem w jego stosie.
+
+### Naprawione (build 78)
+
+- **Algorytm 12 nie koryguje już częstotliwości ze starego zliczenia.**
+  Korekta z TIM2 bierze częstotliwość ze 100-sekundowej średniej licznika,
+  a po kroku sterowania — korekcie, przejściu przez zero, kroku FLL, rampie
+  trybu spokojnego — ta średnia zawiera jeszcze do 100 sekund sprzed niego.
+  Korekta poprawiała więc jeszcze raz to, co krok już poprawił. W symulacji,
+  na pętli, która się ustaliła, po skoku fazy o 500 ns pętla potrzebowała do
+  8 godzin i 83 uzbrojeń picDIV, żeby znów się ustalić, a po skoku
+  o 0,05–0,13 Hz w tym, czego potrzebuje oscylator, od 6 minut do ponad
+  7 godzin, a raz wcale w 13 godzinach do końca przebiegu. Korekta czeka
+  teraz 101 s od ostatniego kroku, żeby jej średnia zawierała tylko sekundy
+  po nim. Znalazł i poprawił Zsolt Zsiros (pull request #3).
+- **Tabela limitów algorytmu 12 zachowuje to, co ustawi `MLP`.** Przy
+  limitach ze wzoru z sigmą (`MF 0`, `MF 2`) albo z dopasowania do pomiaru
+  (`MF 3`) każde przeliczenie wpisywało tabelę automatyczną do tej, którą
+  ustawia `MLP` i zapisuje `ES ALGO`: wartość z `MLP` trzymała się najwyżej
+  pięć minut, `ES ALGO` zapisywało wartości automatyczne tak, jakby ustawiono
+  je ręcznie, a `MF 1` dawało potem ostatnią tabelę automatyczną zamiast
+  zapisanej — więc rada z podręcznika dla zakłóconego miejsca, `MF 1` dla
+  luźnej tabeli Alana, jej nie przywracała. Tabele automatyczne są teraz
+  tylko w RAM i zaczynają od pierwotnych wartości domyślnych; `MLP`
+  i `ES ALGO` obsługują wyłącznie tabelę zapisaną, a `MF 1` jej używa. `ML`
+  pokazuje tabelę w użyciu (`effective`), a `MLP n` zapisaną (`configured`).
+  Tabela zapisana przez wcześniejszy build jest brana za zapisaną; jeśli
+  zapisano ją przy limitach ze wzoru albo z dopasowania, zawiera ich
+  wartości, a podręcznik (Część 4.5) mówi, jak przywrócić tabelę Alana.
+  Znalazł i poprawił Zsolt Zsiros (pull request #4).
+- **Odczyt zegara MCU przeżywa zgubiony impuls PPS.** `SW` podaje zegar MCU
+  względem GPS z 1024 impulsów, liczonych jako 1024 sekundy; impuls zgubiony
+  w tym oknie robił z nich 1025 i odczyt wychodził o około 977 ppm za
+  wysoki — +1135 ppm dla zegara, który spieszy się o 159 ppm. Impuls, który
+  nie przychodzi 0,9–1,1 s po poprzednim, zaczyna teraz okno od nowa, a do
+  zamknięcia czystego okna `SW` pisze `measuring`. Znalazł i poprawił Zsolt
+  Zsiros (pull request #5).
+
+### Zmienione (build 78)
+
+- **Pomoc tunera mówi, którą tabelę ustawia `MLP`** — zapisaną, której
+  używa `MF 1` i którą zapisuje `ES ALGO` — i że `ML` pokazuje tę w użyciu.
+
+### Weryfikacja (build 78)
+
+- `disturb.sh` (nowy, obok `coldstart.sh`) wytrąca ustalony algorytm 12 —
+  skokiem fazy o ±500 albo ±1000 ns albo skokiem o ±150 albo ±400 LSB w tym,
+  czego potrzebuje oscylator (`LOOPSIM_JUMP`, `LOOPSIM_FSTEP`, nowe
+  w `loopsim`) — na plancie z 27.09, z licznikiem modelowanym tak, jak
+  liczy. Kod buildu 77 ustala się ponownie po 34 s do 8 godzin, z najwyżej
+  134 uzbrojeniami picDIV, a w jednym przebiegu wcale; kod buildu 78 po
+  33–58 s od skoku fazy i po 26–56 minutach od skoku częstotliwości,
+  z najwyżej trzema uzbrojeniami. Spokojna noc nie zmienia się co do cyfry,
+  podobnie tabele `run.sh`, których licznik nigdy nie pozwala korekcie
+  zadziałać.
+- Ceną jest zimny start blisko punktu pracy: `coldstart.sh`
+  z `COLDSTART_ALGO=12` ustala każdy start, ale w zakresie ±3000 LSB
+  mediana trwa 21 minut zamiast 9 (najdłuższy start 65 zamiast 21), bo
+  pętla, która ciągle robi kroki, każe korekcie ciągle czekać. Od ±6000 LSB
+  jest szybciej niż przedtem: 11 minut zamiast 34, najdłuższy start 36 minut
+  zamiast 3,7 godziny, najwyżej trzy uzbrojenia zamiast 59.
+- Odtworzenie nocy z 27.09 z `MF 0` i z `MF 3` zostawia w buildzie 78
+  zapisaną tabelę z wartościami Alana, a pętla pracuje na tej samej tabeli
+  automatycznej co w buildzie 77; w buildzie 77 tabela automatyczna ją
+  zastępowała.
+- `uptime_test` znowu działa z `tools/` obok szkicu i sprawdza zgubiony
+  impuls: kod buildu 77 publikuje +1135 ppm dla zegara, który spieszy się
+  o 159 ppm, kod buildu 78 nigdy nie myli się o więcej niż 2 ppm.
+- Wszystkie konfiguracje kompilują się czysto w hostcheck; przechodzą
+  wszystkie zestawy testów hosta (27).
 
 ### Zmienione (build 77)
 

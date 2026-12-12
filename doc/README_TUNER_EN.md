@@ -41,6 +41,26 @@ available in case a traceback needs reading.
 
 ---
 
+## A port across the network (build 79)
+
+The tuner can reach the board through a serial port that is shared across the
+network: ser2net on a computer the board is plugged into, or a serial bridge on
+an ESP module (esp-link, for one) wired where the HC-06 goes. Pick **Network
+port (ser2net, ESP bridge)…** at the end of the port list, give the host, the
+TCP port and how the server speaks — raw TCP (`socket://`) or RFC 2217
+(`rfc2217://`) — and press **Connect**. The URL can also be typed straight into
+the port box: `socket://host:port` or `rfc2217://host:port`. A network port
+that has connected once is listed after this computer's ports from then on, the
+latest first, and a URL typed in stays in the box through **Refresh**.
+
+Over raw TCP the serial port's speed is set at the server: 57600 8N1 for the
+board's Bluetooth port (PA2/PA3), while the USB port takes any. Over RFC 2217
+the tuner sets it from **Baud**. If the server is not there, the status bar says
+why, as for a port that cannot be opened. Network ports come from Zsolt Zsiros's
+fork of this firmware (ZsZs73).
+
+---
+
 ## Version matching
 
 The tuner carries a `TOOL_VERSION` tracking the firmware release it was written
@@ -87,6 +107,12 @@ The tabs sit in rows (build 72), as many as the window's width needs, so a new
 tab never hides behind a pair of scroll arrows; each tab keeps its place when
 another is chosen — the rows do not swap round as Windows' own rows of tabs do.
 `Ctrl+Tab` and `Ctrl+Shift+Tab` step through them.
+
+Under the tabs a command line sends any firmware command as it is typed. The
+three buttons beside it (build 79) send `H` — the firmware's command list — and
+`RP` and `RR`, which pause and resume the 1 Hz report: a long reply then reads
+without report lines between its own, and the plots and panels stand still
+until `RR`.
 
 Every parameter group is read on connect, so the panels start populated rather
 than empty — once the board has finished starting. A board that has just been

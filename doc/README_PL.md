@@ -1,4 +1,4 @@
-# GPSDO v1.10.77rt
+# GPSDO v1.10.79rt
 
 [English](README_EN.md) | **Polski** | [Español](README_ES.md)
 
@@ -17,7 +17,7 @@ na platformie STM32 BlackPill (WeAct F411CE / F401CCU6).
 | Asystenci programowania | **Claude Opus 5 (Anthropic) · GLM-5.3 Max (Z.ai) · Qwen3.8-Max** |
 | Pomiary i testy terenowe, algorytmy 10–12 | **Dan Wiering** — przebiegi ADEV względem wzorca rubidowego, które wykryły cykl graniczny algorytmu 10, rozstrzygnęły kwestię tłumienia `FA`, zgłosiły zablokowanie ACQ i ustaliły porównanie dla algorytmu 11; teraz dociska algorytm 12 |
 | Obsługa ILI9486 / ILI9488 — impuls do implementacji; a tuner na PC wyrósł ze skryptu monitorującego, który skleił z Claude | **lucido** (forum EEVBlog) |
-| Poprawki z jego forka (build 68): holdover z wymogiem impulsu, `LC` z jednym uzbrojeniem i czekaniem, telemetria osobno do każdego portu, tunel GPS; i pomysł z LM75 | **Zsolt Zsiros** (ZsZs73) — [fork](https://github.com/ZsZs73/GPSDO_FreeRTOS) |
+| Poprawki z jego forka (build 68): holdover z wymogiem impulsu, `LC` z jednym uzbrojeniem i czekaniem, telemetria osobno do każdego portu, tunel GPS; i pomysł z LM75. Z jego forka w buildzie 79: szybkość przemiatania `LC` z licznika i korekta piły w `LC`, przekazanie na ciepło do algorytmów 12 i 13, port sieciowy w tunerze | **Zsolt Zsiros** (ZsZs73) — [fork](https://github.com/ZsZs73/GPSDO_FreeRTOS) |
 | Autor v0.06c — inspiracja portu RTOS | **André Balsa** — [repozytorium](https://github.com/AndrewBCN/STM32-GPSDO) |
 | Ciągła pętla PI (algorytm 11) — projekt oryginalny | **Lars Walenius** (pamięci) — kontroler GPSDO udostępniony społeczności [time-nuts](http://www.leapsecond.com/time-nuts.htm) i EEVBlog. Rozwinięty tutaj o auto-kalibrację z CT, gałąź akwizycji prowadzoną częstotliwością i pomost przechwytywania fazy picDIV. |
 | Akumulator wielopoziomowy (algorytm 12) — projekt oryginalny | **Alan Cashin** (MIS42N, forum EEVBlog) — [profil](https://www.eevblog.com/forum/profile/?u=121386) — jego Budget GPSDO jest źródłem algorytmu 12, korekcji przejścia przez zero, ditherowanego PWM osiągającego 24 bity z krótkiego przebiegu oraz pomysłu na samoocenę `CS`. Zaimplementowane tutaj na detektorze fazy LTIC, z granicami poziomów pozostawionymi do edycji, bo tylko ta dla 128 s została kiedykolwiek wyprowadzona ze specyfikacji. |
@@ -256,7 +256,7 @@ sposób renderowania tekstu, a ta różnica jest na tyle duża, że ma znaczenie
 
 ```
  ┌──────────────────────────────────────────────────┐
- │ GPSDO v1.10.77rt                LMT 14:32:45 Pon │   nagłówek: wersja + czas lokalny
+ │ GPSDO v1.10.79rt                LMT 14:32:45 Pon │   nagłówek: wersja + czas lokalny
  │                                                  │
  │          1 0 0 0 0 0 0 0 . 0 0 0 0  H z          │   częstotliwość, duży font
  │                                                  │
@@ -808,7 +808,7 @@ zapisuje `ES`.
 
 | Komenda | Opis |
 |---------|------|
-| `LC` | **Autokalibracja** ns/V (lokalne nachylenie), zero-offset (zakotwiczony ~1,85 V) i zakresu (auto, ~7 min; drukuje diagnostykę `t=/V=/n=` co sekundę) |
+| `LC` | **Autokalibracja** ns/V (lokalne nachylenie), zero-offset (zakotwiczony ~1,85 V) i zakresu (auto, ~7 min; drukuje diagnostykę `t=/V=/n=/q=` co sekundę) |
 | `LL` | Lista wszystkich parametrów LTIC + bieżący stan |
 | `LNV [v]` | Kalibracja: ns na wolt (nachylenie napięcie TIC→czas) |
 | `LZO [v]` | Kalibracja: napięcie TIC przy zerowej różnicy faz |
@@ -983,6 +983,9 @@ martwych** scharakteryzowanych przez Dana Wiering: spadek na diodzie Schottky
 + pull-down poniżej ~0,05 V oraz rail/zawinięcie ADC przy ~3,3 V (PA1 toleruje
 5 V, ale czyta tylko do ~3,23 V). Jeśli przebieg nigdy nie przekroczy pasma
 kotwicy, `LC` wraca do średniej range/span i to sygnalizuje.
+Od buildu 79 szybkość, która zamienia nachylenie na ns/V, pochodzi z licznika,
+z sekund samego przejścia, a rampa jest dopasowywana z piłą odbiornika usuniętą
+z osi czasu, jeśli zostawia to mniejszy rozrzut (MANUAL 3.3).
 
 ### Rozdzielczość
 
@@ -1335,8 +1338,8 @@ tablicę zapisaną ręcznie.
 | `MG [v]` | Wzmocnienie w LSB na ns. 0 = wylicz z kalibracji `CT` i strój progi automatycznie |
 | `MR [n]` | Wymuś korekcję po osiągnięciu poziomu n, niezależnie od granic |
 | `MM [0\|1]` | 1 (domyślnie): spokojny — korekty narastają o 1 LSB/s, a od poziomu 128 s człon częstotliwości idzie w całości; 0: pierwotna ścieżka korekcji |
-| `MLP <n> [ns]` | Granica fazy dla poziomu n; bez wartości wypisuje bieżącą |
-| `MF [0-3]` | Skąd biorą się limity, niezależnie od `MG`: 0 śledź `MG`, 1 tablica zapisana, 2 formuła sigma, 3 mierzone |
+| `MLP <n> [ns]` | Zapisana granica fazy dla poziomu n, z tablicy, której używa `MF 1`; bez wartości wypisuje ją |
+| `MF [0-3]` | Skąd biorą się limity, niezależnie od `MG`: 0 domyślnie (formuła sigma), 1 tablica zapisana, 2 formuła sigma, 3 mierzone; `ML` pokazuje tablicę w użyciu |
 | `MFT [s]` | Tylko `MF 3`: docelowy odstęp w sekundach między korekcjami wywołanymi samym szumem (domyślnie 3600) |
 | `ML` | Lista wzmocnienia, poziomu wymuszenia, zmierzonego szumu i wszystkich granic |
 | `ES ALGO` | Zapis bloku do flash ringu (razem z resztą grupy algorytmu) |

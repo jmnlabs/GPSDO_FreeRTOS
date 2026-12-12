@@ -1,4 +1,4 @@
-# GPSDO v1.10.77rt
+# GPSDO v1.10.79rt
 
 [English](README_EN.md) | [Polski](README_PL.md) | **Español**
 
@@ -17,7 +17,7 @@ Firmware en tiempo real (FreeRTOS) para un oscilador disciplinado por GPS
 | Asistentes de programación | **Claude Opus 5 (Anthropic) · GLM-5.3 Max (Z.ai) · Qwen3.8-Max** |
 | Medición y pruebas de campo, algoritmos 10–12 | **Dan Wiering** — series ADEV contra referencia de rubidio que hallaron el ciclo límite del algoritmo 10, resolvieron la cuestión de la amortiguación `FA`, informaron del bloqueo en ACQ y establecieron la comparación del algoritmo 11; ahora está probando el algoritmo 12 |
 | Soporte de ILI9486 / ILI9488 — el empujón para implementarlo; y el sintonizador de PC nació de un script de monitorización que montó con Claude | **lucido** (foro EEVBlog) |
-| Correcciones de su fork (build 68): holdover que exige el pulso, `LC` que arma una vez y espera, telemetría por puerto, el túnel del GPS; y la idea del LM75 | **Zsolt Zsiros** (ZsZs73) — [fork](https://github.com/ZsZs73/GPSDO_FreeRTOS) |
+| Correcciones de su fork (build 68): holdover que exige el pulso, `LC` que arma una vez y espera, telemetría por puerto, el túnel del GPS; y la idea del LM75. De su fork en el build 79: la velocidad del barrido de `LC` tomada del contador y su corrección del diente de sierra, el relevo en caliente hacia los algoritmos 12 y 13, el puerto de red del tuner | **Zsolt Zsiros** (ZsZs73) — [fork](https://github.com/ZsZs73/GPSDO_FreeRTOS) |
 | Autor de v0.06c — inspiración del port RTOS | **André Balsa** — [repositorio](https://github.com/AndrewBCN/STM32-GPSDO) |
 | Lazo PI continuo (algoritmo 11) — diseño original | **Lars Walenius** (in memoriam) — controlador GPSDO compartido con la comunidad [time-nuts](http://www.leapsecond.com/time-nuts.htm) y EEVBlog. Ampliado aquí con autocalibración por CT, una rama de adquisición guiada por frecuencia y un puente de captura de fase picDIV. |
 | Acumulador multinivel (algoritmo 12) — diseño original | **Alan Cashin** (MIS42N, foro EEVBlog) — [perfil](https://www.eevblog.com/forum/profile/?u=121386) — su Budget GPSDO es el origen del algoritmo 12, la corrección por cruce por cero, el PWM con dithering que alcanza 24 bits desde uno corto y la idea de autoevaluación `CS`. Implementado aquí sobre el detector de fase LTIC, con los límites por nivel editables porque solo el de 128 s se dedujo alguna vez de una especificación. |
@@ -284,7 +284,7 @@ es lo bastante grande como para importar.
 
 ```
  ┌──────────────────────────────────────────────────┐
- │ GPSDO v1.10.77rt                LMT 14:32:45 Lun │   cabecera: versión + hora local
+ │ GPSDO v1.10.79rt                LMT 14:32:45 Lun │   cabecera: versión + hora local
  │                                                  │
  │          1 0 0 0 0 0 0 0 . 0 0 0 0  H z          │   frecuencia, fuente grande
  │                                                  │
@@ -813,7 +813,7 @@ Los demás comandos de abajo fijan/muestran parámetros, que `ES` guarda.
 
 | Comando | Descripción |
 |---------|-------------|
-| `LC` | **Autocalibración** de ns/V (pendiente local), zero-offset (anclado ~1,85 V) y rango (auto, ~7 min; imprime diagnóstico `t=/V=/n=` por segundo) |
+| `LC` | **Autocalibración** de ns/V (pendiente local), zero-offset (anclado ~1,85 V) y rango (auto, ~7 min; imprime diagnóstico `t=/V=/n=/q=` por segundo) |
 | `LL` | Lista todos los parámetros LTIC + estado actual |
 | `LNV [v]` | Calibración: ns por voltio (pendiente voltaje TIC→tiempo) |
 | `LZO [v]` | Calibración: voltios TIC en diferencia de fase cero |
@@ -992,7 +992,10 @@ en una ventana de ±0,20 V, lejos de las **zonas muertas** que caracterizó Dan
 Wiering: la caída del Schottky + pull-down por debajo de ~0,05 V, y el riel/
 wraparound del ADC cerca de 3,3 V (PA1 tolera 5 V pero solo lee hasta ~3,23 V).
 Si un barrido nunca cruza la banda de anclaje, `LC` recurre al promedio
-range/span y lo indica.
+range/span y lo indica. Desde el build 79, la velocidad que convierte la
+pendiente en ns/V sale del contador, de los segundos del propio tránsito, y la
+rampa se ajusta con el diente de sierra del receptor quitado de su eje de
+tiempo cuando eso deja menos dispersión (MANUAL 3.3).
 
 ### Resolución
 
@@ -1358,8 +1361,8 @@ tabla fijada a mano.
 | `MG [v]` | Ganancia en LSB por ns. 0 = derivarla de `CT` y autoajustar los umbrales |
 | `MR [n]` | Forzar una corrección al alcanzar el nivel n, digan lo que digan los límites |
 | `MM [0\|1]` | 1 (por defecto): tranquilo — las correcciones avanzan a 1 LSB/s y desde el nivel de 128 s el término de frecuencia se aplica entero; 0: la ruta de corrección original |
-| `MLP <n> [ns]` | Límite de fase del nivel n; sin valor imprime el actual |
-| `MF [0-3]` | De dónde salen los límites, con independencia de `MG`: 0 seguir a `MG`, 1 tabla guardada, 2 fórmula sigma, 3 medidos |
+| `MLP <n> [ns]` | Límite de fase guardado del nivel n, de la tabla que usa `MF 1`; sin valor lo imprime |
+| `MF [0-3]` | De dónde salen los límites, con independencia de `MG`: 0 por defecto (fórmula sigma), 1 tabla guardada, 2 fórmula sigma, 3 medidos; `ML` muestra la tabla en uso |
 | `MFT [s]` | Sólo `MF 3`: segundos objetivo entre correcciones disparadas sólo por ruido (por defecto 3600) |
 | `ML` | Lista ganancia, nivel de forzado, ruido medido y los once límites |
 | `ES ALGO` | Guardar el bloque en el anillo de flash (con el resto del grupo del algoritmo) |

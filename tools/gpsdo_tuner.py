@@ -86,6 +86,7 @@ try:
         QScrollArea,
         QMessageBox, QFileDialog,
         QLayout, QStackedWidget, QToolButton, QButtonGroup, QSizePolicy,
+        QDialog, QFormLayout, QDialogButtonBox,
     )
     from PySide6.QtGui import (QFont, QPainter, QPen, QColor, QLinearGradient,
                                QPalette, QShortcut, QKeySequence, QDoubleValidator)
@@ -1718,6 +1719,72 @@ def gnss_changes(board, cmds):
     return [cmds[k] for k in GNSS_CMD_ORDER if k in cmds and board.get(k) != cmds[k]]
 
 
+# ---- ports across the network (build 79) ------------------------------------
+# The port box lists this computer's serial ports, then the network ports
+# connected to before (remembered in gpsdo_tuner.ini, the latest first), and
+# last an entry that asks for a new one. A network port is a pyserial URL:
+# socket://host:port for raw TCP - ser2net, or an ESP running a serial bridge
+# (esp-link, for one) wired where the HC-06 goes - and rfc2217://host:port for
+# a server that speaks RFC 2217. tools/hosttests/tuner_url_test.py runs these
+# three helpers as they stand here.
+NET_PORT_ENTRY = "Network port (ser2net, ESP bridge)…"
+NET_PORT_KEEP = 8
+NET_PORT_KINDS = ("socket", "rfc2217")
+
+
+def net_port_url(kind, host, port):
+    """The pyserial URL of a port across the network, or None when the host or
+    the port number will not do. kind is "socket" or "rfc2217"; a host typed
+    as host:port gives its own port."""
+    host = str(host or "").strip()
+    if host.startswith("[") and "]:" in host:      # [IPv6]:port
+        host, _, typed = host[1:].partition("]:")
+        port = typed.strip() or port
+    elif host.count(":") == 1:                     # host:port in the host box
+        host, _, typed = host.partition(":")
+        port = typed.strip() or port
+    host = host.strip().strip("[]")
+    if kind not in NET_PORT_KINDS or not host or any(c in host for c in " /?#@[]\\"):
+        return None
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        return None
+    if not 1 <= port <= 65535:
+        return None
+    if ":" in host:                                # an IPv6 address
+        host = "[" + host + "]"
+    return f"{kind}://{host}:{port}"
+
+
+def net_port_parts(url):
+    """(kind, host, port) of a network port's URL, or None."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(str(url).strip())
+        if u.scheme in NET_PORT_KINDS and u.hostname and u.port:
+            return u.scheme, u.hostname, u.port
+    except ValueError:
+        pass
+    return None
+
+
+def net_port_history(saved, used=None, keep=NET_PORT_KEEP):
+    """The network ports to list, the latest first and each once: saved is
+    what the settings held (one URL a line; QSettings may hand back a list),
+    used a port just connected to."""
+    if isinstance(saved, (list, tuple)):
+        saved = "\n".join(str(x) for x in saved)
+    urls = [u.strip() for u in str(saved or "").splitlines()]
+    if used:
+        urls.insert(0, str(used).strip())
+    out = []
+    for u in urls:
+        if net_port_parts(u) and u not in out:
+            out.append(u)
+    return out[:keep]
+
+
 # ------------------------------------------------------------------------------
 # Serial worker thread
 # ------------------------------------------------------------------------------
@@ -1767,13 +1834,23 @@ class SerialWorker(QThread):
         # name) — the user had to press Connect twice. Three attempts with a
         # pause covers the whole re-enumeration; a genuinely absent port
         # still fails on the third try with the real error.
+        #
+        # A PORT ACROSS THE NETWORK (build 79, from Zsolt Zsiros's fork): a
+        # port typed as a pyserial URL - socket://host:port for a ser2net
+        # bridge in raw TCP mode, rfc2217://host:port for an RFC 2217 server -
+        # opens through serial_for_url(), and reads and writes from there on
+        # exactly as a local port does. The retries cover a bridge that is
+        # still starting as well.
         self.ser = None
         err = None
         for attempt in range(3):
             try:
-                self.ser = serial.Serial(self.port, self.baud, timeout=0.05)
+                if "://" in str(self.port):
+                    self.ser = serial.serial_for_url(self.port, baudrate=self.baud, timeout=0.05)
+                else:
+                    self.ser = serial.Serial(self.port, self.baud, timeout=0.05)
                 break
-            except serial.SerialException as e:
+            except (serial.SerialException, ValueError, OSError) as e:
                 err = e
                 if attempt < 2:
                     self.msleep(1000)
@@ -2126,6 +2203,18 @@ class GpsdoTuner(QMainWindow):
     def _build_connect_row(self):
         row = QHBoxLayout()
         self.port_combo = QComboBox()
+        # Editable, so that a port across the network can be typed in as a
+        # pyserial URL (build 79; SerialWorker.run says how it opens), and
+        # with an entry at the end of the list that asks for one.
+        self.port_combo.setEditable(True)
+        self.port_combo.setToolTip(
+            "A serial port on this computer, or one across the network: pick\n"
+            "\"" + NET_PORT_ENTRY + "\" at the end of the list, or type\n"
+            "socket://host:port (ser2net, an ESP serial bridge: raw TCP) or\n"
+            "rfc2217://host:port. The ones connected to before are listed too.")
+        self.port_combo.setMinimumContentsLength(18)
+        self._port_prev = ""
+        self.port_combo.activated.connect(self._port_picked)
         self.refresh_ports()
         refresh = QPushButton("Refresh")
         refresh.setToolTip("List the serial ports again")
@@ -2762,8 +2851,9 @@ class GpsdoTuner(QMainWindow):
         g.addWidget(scw, row, 0, 1, 6); row += 1
 
         # ---- per-level phase limits ---------------------------------------
-        lt = QLabel("Phase limits per level (ns) — a correction fires at the "
-                    "lowest level whose error exceeds its limit")
+        lt = QLabel("Phase limits per level (ns), the configured table that MF 1 "
+                    "uses — a correction fires at the lowest level whose error "
+                    "exceeds its limit. List (ML) shows the table in use")
         lt.setWordWrap(True)
         g.addWidget(lt, row, 0, 1, 6); row += 1
 
@@ -2799,8 +2889,9 @@ class GpsdoTuner(QMainWindow):
         read12.clicked.connect(self.read_algo12_params)
         acts.addWidget(read12)
         setlim = QPushButton("Send limits")
-        setlim.setToolTip("Send the whole limit table, one MLP per level. "
-                          "Takes effect at once; not saved until Save (ES ALGO)")
+        setlim.setToolTip("Send the configured limit table, one MLP per level "
+                          "(the table MF 1 uses). Takes effect at once; not saved "
+                          "until Save (ES ALGO)")
         setlim.clicked.connect(self.apply_algo12_limits)
         acts.addWidget(setlim)
         listb = QPushButton("List (ML)")
@@ -2834,25 +2925,22 @@ class GpsdoTuner(QMainWindow):
         return w
 
     def absorb_algo12_limit(self, line):
-        """Fill one limit box from 'lim[6]=126ns (32350 units over 128s)'."""
-        # Two formats reach here, because MLP and ML print differently:
-        #   MLP n  ->  "lim[6]=126ns (32350 units over 128s)"
-        #   ML     ->  "     6:   128s    126 ns =   32350 units"
-        # Both lead with the NANOSECONDS, which is what the boxes hold. The
-        # firmware printed the raw accumulator units first until the ns
-        # conversion; the patterns below take the first number after the "=",
-        # so they were right before and are right now, but the examples above
-        # described the old format for long enough to be worth correcting.
-        # Matching only the first meant the ML reply — the one the tuner sends on
-        # connect — filled nothing, and the table stayed at zeros.
+        """Fill one limit box from MLP's reply,
+        'configured lim[6]=126ns (32350 units over 128s)'."""
+        # The boxes hold the CONFIGURED table (build 79): MLP n prints a row of
+        # it, MLP n v sets one and answers the same way, and builds before 78
+        # printed "lim[6]=..." without "configured", which matches too. The
+        # number taken is the first after the "=", the nanoseconds the boxes
+        # hold. ML's rows, "     6:   128s    126 ns =   32350 units", are the
+        # table IN USE - since build 78 the automatic one under MF 0, 2 and 3 -
+        # and fill nothing: taken here, as they always were, so that no other
+        # reader takes them, and left to the Raw monitor. Filled from them, the
+        # boxes showed the automatic table, and Send limits copied it into the
+        # configured one.
         m = re.search(r"\blim\[(\d+)\]\s*=\s*(\d+)", line)
-        if m:
-            level, val = int(m.group(1)), int(m.group(2))
-        else:
-            m = re.match(r"\s*(\d+):\s*\d+s\s+(\d+)\s*ns\s*=\s*-?\d+", line)
-            if not m:
-                return False
-            level, val = int(m.group(1)), int(m.group(2))
+        if not m:
+            return bool(re.match(r"\s*\d+:\s*\d+s\s+\d+\s*ns\s*=\s*-?\d+", line))
+        level, val = int(m.group(1)), int(m.group(2))
         box = self.algo12_lim.get(level)
         if box is None:
             return False
@@ -3131,8 +3219,10 @@ class GpsdoTuner(QMainWindow):
                 ("",            "  whatever the limits say (default 7 = 256 s)."),
                 ("MM [0|1]",    "How a correction reaches the pin: 1 = calm,"),
                 ("",            "  ramped (the default), 0 = the original path."),
-                ("MLP <n> [ns]","Phase limit for level n. Without a value it"),
-                ("",            "  prints the current one."),
+                ("MLP <n> [ns]","Configured phase limit for level n: the"),
+                ("",            "  table MF 1 uses, saved by ES ALGO. Without"),
+                ("",            "  a value it prints the configured one; ML"),
+                ("",            "  lists the table actually in use."),
                 ("MF [0-3]",    "Where the limits come from, INDEPENDENTLY of MG:"),
                 ("",            "  0 default (= 2), 1 stored table,"),
                 ("",            "  2 sigma formula, 3 measured. The gain belongs"),
@@ -3735,12 +3825,14 @@ class GpsdoTuner(QMainWindow):
         send = QPushButton("Send")
         send.setToolTip("Send the command typed on the left (Enter does the same)")
         send.clicked.connect(self.send_manual)
-        quick = {"LL": "List the LTIC settings and calibration (LL)",
-                 "FA": "Show the two frequency-damping windows (FA)",
-                 "H": "Print the firmware's command list (H)",
-                 "SAW": "Show whether the sawtooth (qErr) correction is on (SAW)",
-                 "WU": "Show whether the OCXO warm-up at boot is on (WU)"}
-        for q in ("LL", "FA", "H", "SAW", "WU"):
+        # Build 79: H, and the report's pause and resume - a long reply reads
+        # without a report between its lines. LL, FA, SAW and WU are a click
+        # away on their own tabs, or typed.
+        quick = {"H": "Print the firmware's command list (H)",
+                 "RP": "Pause the 1 Hz report (RP): a long reply reads without\n"
+                       "reports between its lines. Plots and panels stop until RR",
+                 "RR": "Resume the 1 Hz report (RR)"}
+        for q in ("H", "RP", "RR"):
             b = QPushButton(q)
             b.setToolTip(quick[q])
             b.setMaximumWidth(52)
@@ -4641,17 +4733,123 @@ class GpsdoTuner(QMainWindow):
 
     # ---- serial plumbing --------------------------------------------------
     def refresh_ports(self):
-        self.port_combo.clear()
+        # This computer's ports, the network ports connected to before and the
+        # entry that asks for a new one (build 79). What was chosen stays
+        # chosen; a network port typed in is kept even before it is used -
+        # losing it to a click on Refresh would mean typing it again.
+        typed = self.port_combo.currentText().strip()
+        if typed == NET_PORT_ENTRY:
+            typed = self._port_prev
+        cb = self.port_combo
+        cb.blockSignals(True)
+        cb.clear()
         for p in serial.tools.list_ports.comports():
-            self.port_combo.addItem(p.device)
+            cb.addItem(p.device)
+        for u in self._net_ports():
+            if cb.findText(u) < 0:
+                cb.addItem(u)
+        if "://" in typed and cb.findText(typed) < 0:
+            cb.insertItem(0, typed)
+        cb.addItem(NET_PORT_ENTRY)
+        i = cb.findText(typed) if typed else -1
+        if i < 0 and cb.count() > 1:
+            i = 0
+        if i >= 0 and cb.itemText(i) != NET_PORT_ENTRY:
+            cb.setCurrentIndex(i)
+        else:
+            cb.setCurrentIndex(-1)
+            cb.setEditText("")
+        cb.blockSignals(False)
+        self._port_prev = cb.currentText().strip()
+
+    def _net_ports(self):
+        try:
+            return net_port_history(tuner_settings().value("net_ports", ""))
+        except Exception:
+            return []
+
+    def _remember_net_port(self, url):
+        try:
+            s = tuner_settings()
+            s.setValue("net_ports", "\n".join(net_port_history(s.value("net_ports", ""), url)))
+            s.sync()
+        except Exception:
+            pass
+
+    def _port_picked(self, index):
+        """An entry picked from the list: the one that asks opens the dialog,
+        and what it gives is put on the list and chosen."""
+        cb = self.port_combo
+        if cb.itemText(index) != NET_PORT_ENTRY:
+            self._port_prev = cb.itemText(index)
+            return
+        url = self._ask_net_port()
+        cb.blockSignals(True)
+        if url:
+            if cb.findText(url) < 0:
+                cb.insertItem(max(cb.count() - 1, 0), url)
+            cb.setCurrentIndex(cb.findText(url))
+        else:
+            i = cb.findText(self._port_prev) if self._port_prev else -1
+            cb.setCurrentIndex(i)
+            if i < 0:
+                cb.setEditText(self._port_prev)
+        cb.blockSignals(False)
+        self._port_prev = cb.currentText().strip()
+
+    def _ask_net_port(self):
+        """A port across the network, asked for: its URL, or None."""
+        d = QDialog(self)
+        d.setWindowTitle("Network port")
+        form = QFormLayout(d)
+        intro = QLabel("A serial port shared across the network: ser2net on another\n"
+                       "computer, or an ESP serial bridge (esp-link, for one) wired\n"
+                       "where the HC-06 goes.")
+        form.addRow(intro)
+        kind = QComboBox()
+        kind.addItems(["raw TCP  (socket://)", "RFC 2217  (rfc2217://)"])
+        host = QLineEdit()
+        host.setPlaceholderText("192.168.1.50 or a name")
+        port = QSpinBox()
+        port.setRange(1, 65535)
+        port.setValue(23)                      # esp-link's bridge
+        last = next((p for p in map(net_port_parts, self._net_ports()) if p), None)
+        if last:
+            kind.setCurrentIndex(NET_PORT_KINDS.index(last[0]))
+            host.setText(last[1])
+            port.setValue(last[2])
+        form.addRow("Protocol:", kind)
+        form.addRow("Host:", host)
+        form.addRow("TCP port:", port)
+        note = QLabel("Over raw TCP the serial speed is set at the server: 57600\n"
+                      "for the board's Bluetooth port (PA2/PA3). Over RFC 2217\n"
+                      "the tuner sets it from Baud.")
+        note.setStyleSheet("font-size:11px;")
+        form.addRow(note)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                              QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        form.addRow(bb)
+        host.setFocus()
+        while d.exec() == QDialog.DialogCode.Accepted:
+            url = net_port_url(NET_PORT_KINDS[kind.currentIndex()], host.text(), port.value())
+            if url:
+                return url
+            QMessageBox.warning(self, "Network port",
+                                "Type the host: a name or an IP address, without spaces.")
+        return None
 
     def toggle_connect(self):
         if self.worker.isRunning():
             self.worker.stop()
             self.worker.wait(1000)
             return
-        port = self.port_combo.currentText()
-        if not port:
+        port = self.port_combo.currentText().strip()
+        if port == NET_PORT_ENTRY:
+            self._port_picked(self.port_combo.currentIndex())
+            port = self.port_combo.currentText().strip()
+        if not port or port == NET_PORT_ENTRY:
             return
         # A QThread can't be restarted once its run() has returned, so make a
         # fresh worker for each connection rather than reusing the old object.
@@ -4664,6 +4862,8 @@ class GpsdoTuner(QMainWindow):
     def on_conn(self, ok, msg):
         self.status_lbl.setText(msg if ok else f"disconnected ({msg})")
         self.connect_btn.setText("Disconnect" if ok else "Connect")
+        if ok and "://" in str(self.worker.port or ""):
+            self._remember_net_port(self.worker.port)   # listed next time
         if ok:
             # Pull the FULL device state so every panel starts populated, not just
             # the LTIC/FA tabs - once the board has finished starting.
@@ -4715,18 +4915,22 @@ class GpsdoTuner(QMainWindow):
             seq.append(f"LP {n}")
         seq += list(LARS_PARAMS.keys())  # algo 11: LG/LD/LTC/LFD/LTO/LPL/LPF/LTK/LTR
         seq += list(MLACC_PARAMS.keys()) # algo 12: MG/MR
-        # ML lists the whole limit table in one reply, which is cheaper than
-        # eleven MLP queries and fills the same boxes — the absorber matches the
-        # "lim[n]=..." lines either way. Without this the table showed zeros
-        # until somebody pressed Read all by hand.
-        seq.append("ML")
+        # The limit boxes are the CONFIGURED table - the one MLP sets, MF 1 uses
+        # and Send limits writes - so they are read with MLP n, as Read all on
+        # the tab reads them (build 79). ML lists the table IN USE, which since
+        # build 78 is the automatic one under MF 0, 2 and 3: filled from it, the
+        # boxes showed that table, and Send limits right after connecting would
+        # have copied it into the configured one. Eleven short queries instead
+        # of one reply: about 1.5 s more of the sweep. Without them the table
+        # showed zeros until somebody pressed Read all by hand.
+        seq += [f"MLP {level}" for level in range(len(MLACC_LEVEL_SECS))]
         # Algorithm 13's settings and state, for its page on the LTIC tab.
         seq.append("KL")
         # The receiver report, for the GNSS tab (build 72).
         seq.append("GI")
         self._gn_fill = True
         # 150 ms between commands keeps the link unsaturated; the whole sweep
-        # finishes in ~4 s, after which the panels reflect the device. From a
+        # finishes in ~6 s, after which the panels reflect the device. From a
         # queue, so that a reset in the middle of it can drop the rest.
         self._sweep = deque(seq)
         self.monitor.append("*** reading the board's parameters")
@@ -5078,8 +5282,9 @@ class GpsdoTuner(QMainWindow):
                 self.algo12_boxes[verb].blockSignals(False)
                 return
 
-        # Limit table: "lim[6]=32350 (126 ns over 128s)", one line per level from
-        # MLP with no value, and eleven of them from ML.
+        # Limit table: MLP's "configured lim[6]=126ns (32350 units over 128s)"
+        # fills its box; ML's rows of the table in use are taken and fill
+        # nothing (build 79).
         if self.absorb_algo12_limit(line):
             return
 

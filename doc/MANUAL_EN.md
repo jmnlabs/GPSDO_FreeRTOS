@@ -6,7 +6,7 @@
 
 📖 [Project home](../README.md) · [README](README_EN.md) · [Changelog](CHANGELOG_EN.md) · [Tuner](README_TUNER_EN.md)
 
-**Firmware:** GPSDO v1.10.77rt by jmnlabs (after André Balsa's original GPSDO,
+**Firmware:** GPSDO v1.10.79rt by jmnlabs (after André Balsa's original GPSDO,
 Lars Walenius' PI loop, Alan Cashin's multi-level accumulator, and the author's
 own Kalman filter) **Board:** WeAct
 BlackPill STM32F411CE · **OCXO:** 10 MHz (e.g. Vectron C4550) **GPS:** u-blox
@@ -204,8 +204,11 @@ In Arduino IDE: **Tools** →
 
 - **Board:** "Generic STM32F4 series" → **BlackPill F411CE**.
 - **C Runtime Library:** **Newlib Nano + Float Printf/Scanf**. This one is
-  mandatory. Without it the firmware compiles but prints garbage wherever a
-  float should be (all the voltages, frequencies and phases).
+  mandatory. Without it the firmware compiles and runs, and its report looks
+  right — it builds its own numbers — but `LB`, `CS`, `KR`/`KQ`, the Kalman
+  report and a few other replies print blanks, `?` or garbage where their
+  numbers belong. Since build 79 the board says so at boot:
+  `WARNING: built without float printf - …`.
 
 ### 1.7 Turn on USB CDC (so the board gives you a serial console over USB)
 
@@ -504,6 +507,7 @@ After that the 1 Hz report starts (Part 6). What each line tells you:
 | banner (`GPSDO v1.10.73rt` …) | firmware identity — version v1.10, build 73 (`.73rt`); the compile time, the CRC and the size are those of your own compilation. If you see garbage characters instead: wrong baud rate — use 115200 |
 | `image CRC32 …` | a checksum of the program in flash, computed at boot: it names the binary that is actually running, even when the compile time above is stale (see 1.8) |
 | `Reset cause:` | why the chip restarted. `PIN/NRST` = the reset button, or a programmer resetting the chip after an upload; `POWER-ON/BROWN-OUT PIN/NRST` = power-up. `SOFTWARE` = a reset commanded by firmware (`RB`, end of an upload). `INDEP-WDG`/`WINDOW-WDG` = a watchdog (this firmware runs none — treat as a fault signal). The extra line `-> supply dipped: check the 3V3 rail under load` appears after a brown-out: your 3V3 supply sagged under the OCXO load — fix the power supply, don't ignore it |
+| `WARNING: built without float printf - …` | (build 79) the sketch was compiled without Tools → C Runtime Library → **Newlib Nano + Float Printf/Scanf** (1.6): the board runs and its report is right, but `LB`, `CS`, `KR`/`KQ` and the Kalman report print blanks where numbers belong. Set it, compile and upload again |
 | `Flash check: OK …` | the program in flash is still the one that was uploaded (build 72). On the first boot after an upload it reads `first boot after an upload - CRC32 … recorded` instead. If the program has changed since — a flash fault, or something wrote over it — the firmware stops right here with `FLASH CHECK FAILED` (2.6) |
 | `Flash ring: sector 7 ready` | the settings ring in sector 7 was found valid |
 | `Flash ring: sector 7 blank/formatted (defaults)` | virgin or wiped ring — **normal on the very first flash**; the firmware formats it and uses compile-time defaults |
@@ -536,6 +540,7 @@ Lines that appear **later**, while the unit runs, and what they mean:
 | `picDIV: armed (output stopped, waiting for 1PPS sync)` | the divider was armed; a 1–1.2 s gap in its output is expected before it syncs to the next PPS edge |
 | `picDIV: no GPS fix or no 1PPS - arming deferred until both are back` | an arm was asked for without a fix, or without a pulse in the last 1.5 s (build 68): the request waits, and is carried out once both are back |
 | `GPS 1PPS lost — auto-holdover engaged` / `GPS fix lost — auto-holdover engaged` | the reference went — no pulse for 10 s, or the fix — and the loop froze itself (A.5); `GPS fix recovered — auto-holdover disengaged` follows once the fix is back with 10 s of unbroken pulses. Under `MH` the line ends `manual holdover kept` instead, and the holdover stays yours (build 68). `GNSS integrity fault — auto-holdover engaged` and `GNSS integrity fault gone — auto-holdover disengaged` are the same for a receiver fault chosen with `GI` (build 72, 4.8) |
+| `PPS: … not counted since the last report - TIM2 …` | (build 79) seconds the counter could not use, said before the first report after them: how many intervals, their TIM2 counts and their lengths by the MCU clock. One long interval with about 10 000 000 counts for each second of it: pulses missing. Intervals of about 1000 ms with counts far from 10 000 000: the 10 MHz into the counter missing or disturbed (Part 6) |
 | `LEA-M8T: … survey … %` / `s) — continuing anyway` | survey-in progress monitor; "continuing anyway" means the survey hit the time limit above the accuracy target — usually a blocked sky view |
 | `!!! FreeRTOS …` (configASSERT / STACK OVERFLOW / MALLOC FAILED) | a firmware fault was caught, with file/line or task name — the blue LED blinks rapidly at the same time. Note both down and reset the unit — after a `configASSERT` with the reset button or the power, as the console no longer answers; after the other two `RB` may still work (E.2) |
 
@@ -624,6 +629,32 @@ GPS fix and a 1PPS pulse to sync the divider to: without them it stops with
 `LC: ERROR no GPS fix or no 1PPS to sync the picDIV to — aborting.` and puts
 the loop's code back — check the antenna and run it again.
 
+**How `LC` measures the sweep (build 79).** The ns per volt is the rate of the
+sweep divided by the slope of the ramp. The slope is the detector's; the rate
+was, up to build 78, the frequency counter's 100 s average just before the arm,
+good to 1 ns/s — ±8 % at the 6 ns/s `LC` aims for. `LC` now also notes the
+counter at every pulse of the transit and takes the rate from those counts,
+over exactly the seconds the ramp was read in: from the line through them when
+the trace is complete and straight and the transit lasts 200 s or more, from
+its two ends when the line fails a check, and from the 100 s average, as
+before, when the trace has a hole or a jump in it or the transit lasts under
+60 s. A line says which:
+`LC: sweep rate -5.873 ns/s over 247 s, from the counter: the line through it; before the arm -6.00 ns/s`.
+A rate from the counter counts as measured, so a run whose rate before the arm
+could only be assumed (`LC: rate not verified in band …`,
+`LC: no rate measurement — …`) no longer ends `WEAK` for that alone.
+With `SAW 1`, a measured rate and a qErr for at least 9 readings in 10, `LC`
+then takes the receiver's sawtooth out of the ramp. Each reading was made at a
+pulse that the receiver put out up to some 10 ns off the true second, so it stands for a moment of the sweep that is off by qErr ÷ rate
+— at 6 ns/s up to about a second and a half. `LC` fits the ramp again on a time
+axis corrected by the qErr of each reading's own pulse, and keeps that fit if
+it leaves less scatter about the curve than the same readings fitted as read:
+`LC: sawtooth taken out of the ramp's time axis - 247 samples, scatter 7.74 -> 1.14 mV`.
+Otherwise a line says why the ramp was fitted as read, and the `LC: Vsat=` line
+ends with the scatter of the fit that is used. Both from Zsolt Zsiros's fork
+of this firmware. An `LC` from an earlier build stays valid; run it again to
+benefit from the counter's rate.
+
 Sanity check: type `LL` and confirm the LTIC block shows non-zero `ns_per_volt`,
 `zero_offset`, `range_ns`. Type `DAC` and it will even tell you the size of one
 output step in microhertz.
@@ -647,7 +678,8 @@ glitches at each of its edges — on Dan's board four or five pairs a burst, abo
 21 µs apart, from something outside the GPSDO switching at roughly 23 kHz (they
 stay with the PWM pin held low and come and go with the time of day) — and with
 twelve a burst carrying six pairs or more was refused. Many bursts refused as
-"off the line" in `LB` point to such a disturbance on the detector. Since build
+"off the line" in `LB` point to such a disturbance on the detector (10.2 tells how Dan found where
+it came in on his board, and what took it out). Since build
 71 a burst with every third conversion off together has that third left out
 whole first, before any single conversion is dropped: on some bursts the
 conversions follow each other every 16⅔ periods of the 10 MHz (on others every
@@ -813,6 +845,20 @@ development is 10/11/12/13 only.
 Select with `LA <n>` (persists via `ES ALGO`). A fresh unit always boots
 algorithm 0 — select and save yours once, and it sticks forever after.
 
+**Switching between 11, 12 and 13 (build 79).** `LA 12` or `LA 13` while
+another of the three is locked hands the loop over warm; a switch to 11 starts
+cold, as before. Algorithm 13 starts
+from this second's phase and the counter's 100 s frequency, which the locked
+loop has already filled, instead of from nothing: before, it took the first
+seconds' ordinary motion for frequency and the DAC ramped after it — in a
+simulation of a switch from a locked 11, the largest DAC move in the ten
+minutes after fell from 20–46 LSB to 11–21. Algorithm 12 keeps the picDIV as
+the outgoing loop left it, instead of arming it once when the phase it finds is
+beyond its acquisition threshold. From a loop that is not locked, or from
+another algorithm, the start is cold, as before, and so it is right after a
+holdover, test mode or a calibration, when no loop has stepped. From Zsolt
+Zsiros's fork of this firmware.
+
 ### 4.1 Algorithms 0–2 (diagnostic)
 
 No parameters. 0 steps the PWM when frequency averages cross fixed thresholds. 1
@@ -941,9 +987,9 @@ noise estimate):
 | `MG` | gain, LSB per ns of phase. **0 = auto from CT** | 0..10000, default 0 (auto) |
 | `MR` | level at which a correction is forced | 0..10, default 7 (256 s) |
 | `MM` | how a correction reaches the pin: 1 = calm (below), 0 = the original path | 0..1, default 1 |
-| `MF` | where the per-level limits come from: 0=follow MG, 1=stored table, 2=sigma formula, 3=measured fit | 0..3, default 0 |
+| `MF` | where the per-level limits come from: 0=default (the sigma formula), 1=stored table, 2=sigma formula, 3=measured fit | 0..3, default 0 |
 | `MFT` | with MF 3: target seconds between noise-driven corrections | 0 (=3600) or 2048..65535 s |
-| `MLP n v` | set one row of the 11-level limit table | level 0..10, value in nanoseconds |
+| `MLP n v` | set one row of the stored 11-level limit table, the one `MF 1` uses (`MLP n` prints it, `ML` lists the table in use) | level 0..10, value in nanoseconds |
 
 **Calm mode (`MM 1`, the default from build 60).** Once the phase is inside
 `LAT`, two things change and the hierarchy's arithmetic does not: from the 128 s
@@ -982,6 +1028,15 @@ build usually has.
   wander). There, Alan's loose stored table (`MF 1`) was dramatically more
   stable. If you see constant level-0 corrections, switch to `MF 1`.
 
+The stored table is the one `MLP` sets and `ES ALGO` saves, and from build 78
+nothing else writes to it: the sigma formula and the measured fit keep their
+tables in RAM, and `ML` lists whichever is in use. Up to build 77 they wrote
+theirs into the stored table at every recalculation, so an `MLP` value did not
+last, `ES ALGO` saved the automatic table as if it were set by hand, and
+`MF 1` gave the last automatic table instead of Alan's. If `ES ALGO` was used
+with `MF 0`, `2` or `3` before build 78, the stored table may still hold such
+values: type Alan's table above back in with `MLP` before relying on `MF 1`.
+
 Behind both results sits Alan's stated design intent, worth knowing before
 you tune: *"we don't want the algorithm using limits, we want the algorithm
 using scheduled corrections at defined intervals."* The run-level correction
@@ -997,7 +1052,9 @@ lets you mix a measured gain with a hand-set table.
 **In the tuner:** the algo 12 page of the **LTIC (algo 10-13)** tab has the four
 scalars and the whole 11-row limit table with Send/Read/List buttons, and the
 live plots switch to the algo-12 family (`ph` phase error, level, correction
-count, sigma, ZC count) automatically.
+count, sigma, ZC count) automatically. The table's boxes are the stored table,
+the one `MF 1` uses, read with `MLP n` and sent back with it; **List** prints
+`ML`, with the table in use (build 79).
 
 ### 4.6 Algorithm 13 — the Kalman filter (original to this project)
 
@@ -2070,7 +2127,7 @@ Line by line:
 | 2 | position (6 decimals), altitude (GPS altitude **plus your `AO`**), satellites, HDOP — or the word `TIME` when the timing receiver is in fixed-position mode; no fix → `GPS: no position fix yet` |
 | 3 | raw counted frequency (or `---` before the first count) and the averaged error windows 10 s / 100 s / 1 ks / 10 ks — each appears only once its buffer has filled |
 | 4 | 16-bit PWM code, measured control voltage, trend word (`hit`, `ACQ`, `DPLL`, `LOCK`, `PLL`, `CORR`, `ZC`, `NOPH`, `NoCT`, `ARM`, `NoPL`, …) — in holdover, `[HOLDOVER]` replaces the trend; `RAILS` replaces it while the loop is going from one end of the DAC to the other with no lock in between (build 65 — see Part 10); `TEST` replaces it in test mode, a holdover included (build 72 — 4.10) |
-| 5 | algorithm-specific learn line (see below) + `qErr` when `SAW 1` is active |
+| 5 | algorithm-specific learn line (see below) + `qErr` when `SAW 1` is active: since build 79 the receiver's qErr for the pulse whose reading made this second's `dph` — the one subtracted from it — and `(wait)` while there is none. Up to build 78 it was the receiver's newest, often already the next pulse's |
 | 6 | BMP280 temperature/pressure (**raw + your `PO`**), AHT temperature/humidity, INA voltage/current, LTIC detector voltage `Vphase`, derived phase `dph` in ns (sawtooth-subtracted like the loop itself), and `CPU:` — the share of the last second the processor did not spend idle. With an LM75 found at boot (build 68), `LM75:` follows it — the temperature in °C with three decimals, `LM75:---` once the sensor stops answering. With `TL 1` a `TL:` field follows, breaking the load down per task. |
 
 The Learn line per family:
@@ -2085,13 +2142,35 @@ The Learn line per family:
 - algo 10: `state=ACQ|DPLL|LOCK`
 - algos 3–9: learned drift/slope/damping, algo 9 adds the learned tempco
 
+**A line before a report (build 79).** A report goes out only for a second
+whose TIM2 count came out within 500 of 10 000 000: a second without its pulse,
+or without the 10 MHz into the counter, is not counted. A stretch of such
+seconds used to leave nothing in a log but missing reports; now the first
+report after it has a line before it:
+
+```
+PPS: 1 interval not counted since the last report - TIM2 60000004 counts in 6001 ms (expected 10000000 +-500 in about 1000 ms)
+```
+
+It gives how many intervals were left out, and their TIM2 counts and lengths
+by the MCU's clock — a range when there were several. One long interval with
+about 10 000 000 counts for each second of it: pulses missing from the
+receiver — the antenna, the receiver, the 1PPS wiring to PB10. Intervals of
+about 1000 ms with counts far from 10 000 000: the 10 MHz into the counter was
+missing or disturbed — the oscillator, its supply, the wiring to PA15. Only in
+`RH`: `RD` is read by programs and keeps its columns.
+
 **Tab-delimited mode (`RD`)** prints one line per second with the same data as
 columns (uptime, frequency windows, sats, HDOP, PWM, voltages, all sensors, raw
 TIC) — the format choice for logging into a spreadsheet. A frequency-average
 column is **left empty until its window has filled** — the first 10, 100, 1000,
 10 000 and 20 000 seconds respectively — so a plot shows missing data rather
 than an oscillator reading zero hertz. The field count never changes, so the
-separators are still there and a parser counting columns is unaffected.
+separators are still there and a parser counting columns is unaffected. The
+fourth column is the counter's running total of 10 MHz cycles. Before build 79
+it was printed wrong once it passed 2^32, about seven minutes after boot, and
+jumped by 5 705 032 704 every 429.5 s; in an older log the true count is
+⌊x / 10^10⌋ · 2^32 + (x mod 10^10).
 `RP`/`RR` pause/resume. The report is non-blocking: if a host connects but
 doesn't read, the firmware drops report tails rather than freeze the displays
 (fixed in v1.06 — a full CDC queue used to wedge the display task for good).
@@ -2390,9 +2469,13 @@ Run: `python gpsdo_tuner.py` (on Windows you can double-click it).
 
 ### 8.2 Connect
 
-Pick the port in the toolbar, baud 115200, Connect. The tuner immediately reads
+Pick the port in the toolbar, baud 115200, Connect. A port shared across the
+network — ser2net, or a serial bridge on an ESP module wired where the HC-06
+goes — is picked as **Network port…** at the end of the port list, or typed into
+the port box as `socket://host:port` or `rfc2217://host:port`; once connected,
+it stays on the list (build 79, README_TUNER). The tuner immediately reads
 the firmware version and **all** current parameters (`LL`, `SPAN`, `FA`,
-`LP 3`–`LP 9`, every Lars and algo-12 command, `ML`, `KL`, `GI`) and fills every
+`LP 3`–`LP 9`, every Lars and algo-12 command, `MLP 0`–`MLP 10`, `KL`, `GI`) and fills every
 tab — you see the device's real state, not defaults. The state line shows
 `state: LOCK (locked)` etc. — in red for `RAILS`, `RD` and test mode's `TEST`
 (4.10); plot titles follow the active algorithm.
@@ -2410,6 +2493,10 @@ tab — you see the device's real state, not defaults. The state line shows
 
 Remember the firmware rule applies here too: **Set buttons change RAM only; the
 tab's Save button runs the `ES ...` that persists.**
+
+Under the tabs a command line sends any command as typed; the buttons beside it
+send `H` (the command list), `RP` and `RR` (pause and resume the report: a long
+reply then reads without report lines in it — build 79).
 
 The tabs wrap onto as many rows as the pane needs (build 72) and keep their
 places; `Ctrl+Tab` steps through them. **Theme**, in the bar above the plots —
@@ -2496,7 +2583,7 @@ The practical checklist, one last time:
 | Symptom | Likely cause → fix |
 |---|---|
 | Won't compile, `ltoa` error | STM32 core 3.0.0 — downgrade to 2.12.0 (Part 1.1) |
-| Compiles, prints `?` or garbage where numbers belong | Tools → C Runtime Library → **Newlib Nano + Float Printf/Scanf** |
+| Compiles, prints `?`, garbage or blanks where numbers belong (`LB`, `CS`, `KR`/`KQ`); at boot `WARNING: built without float printf` | Tools → C Runtime Library → **Newlib Nano + Float Printf/Scanf**, then compile and upload again (1.6) |
 | TFT white after core 3.0.0 build | same — core 2.12.0 |
 | TFT white with 2.x core | `User_Setup.h` wrong driver or `TFT_MISO PA6` missing (Part 1.4) |
 | Boot freezes right after `TFT: init start` | same as above — check wiring and the driver `#define` |
@@ -2514,6 +2601,8 @@ The practical checklist, one last time:
 | Blue LED blinking rapidly | firmware fault caught (assert / stack overflow / heap) — read the serial message; report it |
 | `FLASH CHECK FAILED` at boot, blue LED flickering | the program in flash has changed since it was uploaded — upload the firmware again; the settings are kept (Part 2.6) |
 | Unit resets spontaneously | check the 3V3 rail under OCXO load; the boot banner prints the reset cause |
+| `PPS: … not counted since the last report …` before a report | seconds the counter could not use (Part 6, build 79). One long interval: pulses missing — antenna, receiver, the 1PPS wiring. Intervals of about 1000 ms with counts far from 10 000 000: the 10 MHz into TIM2 — the oscillator, its supply, the wiring to PA15 |
+| Spikes in `LB`'s bursts, many bursts refused as "off the line", `every third conversion … left out` often | pickup on the track into PA1: a 1 nF C0G capacitor from PA1 to the Black Pill's ground pin, right at the pins — best the detector's own hold capacitor, moved onto the pin — then `LC` again (10.2) |
 | `GNSS: the receiver has lost its settings - …` on the console | the receiver restarted by itself — most often a dip in its supply: a new load on the rail it shares, a long thin wire. The firmware sets it up again (4.8), but find the cause; `GI` says how many times since boot |
 | Display alive, no serial output | you're on Bluetooth only? 57600 on Serial2; or `RP` was typed — `RR` resumes |
 | Garbled text on the Bluetooth terminal | the HC-06 is still at its factory 9600: set it to 57600 once with `AT+BAUD7` (1.7). The phone's own settings (baud, UTF-8, CR+LF) are not the cause |
@@ -2555,6 +2644,105 @@ If the board **freezes**, add one observation that costs nothing: is the blue
 LED on PC13 still blinking? It is toggled in the 2 Hz timer interrupt and owes
 nothing to any task, so blinking means the MCU is alive and a task is stuck —
 a completely different fault from a board that is not running at all.
+
+### 10.2 Noise on the detector — how Dan Wiering found it on his V3 (December 2026)
+
+Spikes in the bursts `LB` shows, many bursts refused as "off the line" and
+every third conversion often left out (3.3) all say one thing: something is
+getting into the voltage the converter reads. On his V3 board Dan Wiering spent
+three days finding where it came in. His notes are summarised here, with his
+permission, because the same thing can happen on any board.
+
+**What it looked like.** About eight spikes a burst, 15–35 codes high, roughly
+every twelve conversions (~20 µs, ~50 kHz), on 5–7 codes of background; and on
+17–30 % of the edges every third conversion was off as well, so conversions or
+whole lines were thrown away. One code is about 0.8 mV — roughly 0.9 ns at his
+calibration.
+
+**What it was not.** He took away one possible source at a time, and none of
+them removed the spikes. The PC's USB put a 31.6 kHz pattern on the Black Pill's
+3V3 — a USB isolator lowered the background, not the spikes. The display draws
+current in pulses at ~55 kHz that put a sawtooth on the supply rail, and the
+GNSS module put a ~90 kHz ripple on its own rail — both real, both worth fixing,
+neither the cause. A separate supply for the flip-flop, the Bluetooth module and
+the backlight made no difference either. On the scope the hold capacitor itself
+was clean: one small notch per conversion and nothing else. And with the
+detector lifted and an AA cell fed to PA1 through 1 kΩ, with 1 nF to ground, the
+converter read 1.7 codes rms, with no spikes and no every-third pattern: the
+converter, its reference and the MCU were fine.
+
+**Where it came in.** On the track between the hold capacitor and PA1. The
+detector drives it only through a series resistor of a few hundred ohms, and at
+the Black Pill end there is nothing but the pin's few picofarads, so signals
+nearby couple into it — the 10 MHz among them: three conversions are exactly 50
+of its cycles, which is where the every-third pattern comes from.
+
+**The fix.** A 1 nF C0G capacitor from PA1 to the Black Pill's ground pin on the
+same side of the module (pin 39), soldered right at the pins, with the series
+resistor left in place. It worked as well fitted under the board:
+
+| | Spikes over 12 codes a burst | Between spikes (codes) | All conversions, rms (codes) | Every third off |
+|---|---|---|---|---|
+| Before | 8 (up to 27) | 4.8 | 8.1 | 17 % |
+| AA cell on PA1, detector lifted | 0 | 1.6 | 1.7 | 0 % |
+| 1 nF at PA1 | 0 (one in 18 bursts) | 1.9 | 2.2 | 0 % |
+
+With the capacitor 63 of the 64 conversions are used, and one burst in 32 was
+refused as bent.
+
+**Better still: one capacitor, on the pin.** Dan then took the hold capacitor
+itself — the same 1 nF — from its place by the detector and soldered it straight
+onto PA1 (pin 27 of the module), with a short wire to ground pin 39. Of the many
+placements and orientations he tried, it is so far the only one that leaves
+nothing out: every conversion of the burst is used (`used 64/64` in `LB`),
+where the others still had some marked `(left out)`.
+
+**After fitting it.** A capacitor added beside the hold capacitor, behind the
+series resistor, shares each pulse's charge with it: the ramp is slower and
+there are about half as many millivolts per nanosecond. Moving the hold
+capacitor onto the pin changes the ramp too. Either way, run `LC` again. The
+board's typical bend changes as well, and the firmware follows it by itself: it
+moves there as soon as the last fifteen bursts bend, by their median, more than
+3.5 codes away from it (3.3), and it is learned afresh at every boot.
+
+**On a second board.** The author fitted a 1 nF capacitor at PA1 on his own
+V3 as well. Locked under algorithm 13, the phase `ph` in the report went from
+6.4 ns standard deviation (one night before, build 78) to 1.4 ns (28.6 hours
+after, build 79), and the detector's sawtooth-corrected reading `dph` from 7.0
+to 2.0 ns. The receiver's sawtooth and the satellites in view were the same
+both times, so all of it was the detector. `LC` read the slower ramp as
+1392 ns/V instead of 954.
+
+**Then without the series resistor.** With the hold capacitor on the pin, the
+series resistor is in the charging path, in series with the detector's 1 kΩ, and
+all it still does is slow the ramp. Dan bridged it. `LC`'s slope at the anchor
+(0.632 × Vsat, where the loop holds the detector) went from 1340 to 924 ns/V,
+the ramp's time constant from about 1.5 to 1.03 µs, so one code is now 0.74 ns
+instead of 1.08. Over two runs of 21.6 hours, his ADEV came out a little lower
+between 20 s and 1000 s (1.87 against 2.19e-12 at 1000 s), and no conversion was
+left out of any burst. The author's board, with the 1 nF on the pin and only the
+1 kΩ, reads 983 ns/V (0.79 ns a code, against 1392 ns/V with two capacitors). In
+Time Mode the noise of a single reading, from one second to the next, went down
+by a quarter, from 1.31 to 0.98 ns, and the Kalman filter's measured R from 1.51
+to 1.22 ns; the slower wander, over minutes and hours, is the receiver's and
+went with the day. So: with the capacitor on the pin, bridge the series resistor
+and run `LC` again; on a new board, put a 0 Ω link or a pair of pads in its
+place.
+
+**Compare in Time Mode.** While a survey-in is still running, `HDOP` shows a
+number instead of `TIME` (3.2) and the PPS wanders over tens to hundreds of
+seconds; any loop swings with it, each at its own period. The author's receiver,
+its antenna on a windowsill in falling snow, could not finish its survey for the
+first 17 hours after the change (its estimate grew from 5.2 to 9.6 m instead of
+shrinking), and algorithms 13 and 11 both swung by ±5–10 ns until Time Mode
+came. The detector's second-to-second noise was the same all along.
+
+**Two more things he found.** One of the Black Pill's ground pins (pin 19) was
+not connected on the V3; soldered to the ground plane, it cut the ground offset
+between the module and the board from 16 to 6.5 mV rms and the background from
+6.5 to 5.0 codes. Connect every ground pin of the module. And for a new board,
+his conclusion: put the detector as close to PA1 as it will go, and its
+capacitor on the pin itself.
 
 ---
 
@@ -3102,7 +3290,7 @@ write the flash, and the calibrations.
 | `MG [v]` | gain, 0..10000 LSB/ns (0 = from `CT`) | ES ALGO |
 | `MR [n]` | the level at which a correction is forced, 0..10 | ES ALGO |
 | `MM [0\|1]` | corrections: 1 = calm, ramped; 0 = original | ES ALGO |
-| `MLP <n> [ns]` | phase limit of level n (0..10) | ES ALGO |
+| `MLP <n> [ns]` | stored phase limit of level n (0..10), used with `MF 1` | ES ALGO |
 | `MF [0-3]` | where the limits come from: formula, stored, sigma formula, measured | ES ALGO |
 | `MFT [s]` | for `MF 3`: target time between corrections, 0 (= 3600) or 2048..65535 s | ES ALGO |
 
@@ -3171,6 +3359,7 @@ language of this manual. Part 3.1 goes through a whole start-up.
 |---|---|
 | `Reset cause: …` | why the chip restarted: `POWER-ON/BROWN-OUT` power, `PIN/NRST` the button or a programmer, `SOFTWARE` `RB` or an upload, `…-WDG` a watchdog (none runs here: a fault) |
 | `-> supply dipped: check the 3V3 rail under load` | follows a power-on reset: normal after switching on; if the board was not switched off, the 3V3 rail sagged — fix the supply |
+| `WARNING: built without float printf - …` | compiled without Tools → C Runtime Library → **Newlib Nano + Float Printf/Scanf** (1.6): `LB`, `CS`, `KR`/`KQ` and the Kalman report print blanks. Set it, compile and upload again (build 79) |
 | `Flash check: OK - image CRC32 …, as recorded after the upload` | the program is the one uploaded |
 | `Flash check: first boot after an upload - CRC32 … recorded` | normal, once after each upload |
 | `Flash check: not done - …` | the check could not run (the reason follows); the board starts as usual |
@@ -3236,6 +3425,7 @@ language of this manual. Part 3.1 goes through a whole start-up.
 | Message | Meaning · what to do |
 |---|---|
 | `GPS fix lost — auto-holdover engaged` · `GPS 1PPS lost — …` · `GNSS receiver restart — …` · `GNSS integrity fault — …` | the reference went; the board holds over by itself |
+| `PPS: … interval… not counted since the last report - TIM2 … counts in … ms (expected 10000000 +-500 in about 1000 ms)` | seconds the counter could not use, said before the next report (`RH` only, build 79): one long interval = pulses missing; intervals of about 1000 ms with counts far off = the 10 MHz into TIM2 (Part 6) |
 | `… — manual holdover kept` | the same during `MH` |
 | `GPS fix recovered — auto-holdover disengaged` · `GNSS receiver back after the restart — …` · `GNSS integrity fault gone — …` | a fix and 10 s of unbroken pulses: the loop takes over again |
 | `GPS fix acquired` | the first fix after boot, or one back during `MH` |
@@ -3276,10 +3466,14 @@ language of this manual. Part 3.1 goes through a whole start-up.
 | `CT: ERROR no 100 s average - 1PPS missing? Params unchanged.` · `CT: ERROR K out of range (… mHz/LSB) — check GPS fix…` · `CT: ERROR singular fit — aborting, params unchanged` | `CT` failed and changed nothing — check the fix and the 1PPS, then run it again |
 | `CT: the span jumper has just moved - waiting for the switch` · `CT: the span jumper moved during the measurement - discarded, params unchanged` | leave the span jumper alone during `CT` |
 | `LC: LTIC self-calibration started` · `LC: arming picDIV…` · `LC: measuring phase rate at PWM …` · `LC: on the ramp — collecting transit.` · `LC: t=…s V=…V n=…` · `LC: ns_per_volt=…` | `LC` at work; the clock shows `LC` |
+| `LC: sweep rate … ns/s over … s, from the counter: …; before the arm … ns/s` · `LC: the counter gave no sweep rate (…) - keeping the one from before the arm, … ns/s` | where the sweep's rate came from: the counter over the transit, or the 100 s average before the arm (build 79, 3.3) |
+| `LC: sawtooth taken out of the ramp's time axis - … samples, scatter … -> … mV` | the ramp fitted with the receiver's sawtooth taken out (build 79, 3.3) |
+| `LC: sawtooth correction off (SAW 0) - ramp fitted as read` · `LC: sweep rate not measured - ramp fitted as read` · `LC: only … of … samples have their qErr - ramp fitted as read` · `LC: the sawtooth correction left more scatter (… -> … mV) - ramp fitted as read` · `LC: the sawtooth-corrected fit failed - ramp fitted as read` | the ramp fitted as read, as up to build 78; the line says why |
 | `LC: PASSED — clean ramp transit at a measured rate; auto-saved to flash ring.` | `LC` done and saved |
 | `LC: WEAK result — …check detector/RC, then re-run LC (not auto-saved).` | doubtful and not saved — check the detector, run `LC` again |
 | `LC: ERROR no GPS fix or no 1PPS to sync the picDIV to — aborting.` · `LC: ERROR the phase did not reach the ramp after two arms — check picARM / pulse path; aborting.` · `LC: ERROR too few points — aborting, params unchanged` | `LC` failed and changed nothing |
-| `LC: falling transit (interval shrinks as frequency rises) — check LPOL sign` · `LC: anchor slope … — impossible on an exponential ramp; …` | check `LPOL` and the detector |
+| `LC: falling transit (interval shrinks as frequency rises) — check LPOL sign` · `LC: anchor slope … ns/V is above what the ramp gives over this transit (at most …) — the local fit did not converge.` | check `LPOL` and the detector |
+| `LC: anchor slope … ns/V is above the transit's average …, as the ramp gives when the transit ends near the anchor (x…) - kept.` | nothing to do: the sweep ended not far above the anchor, so its average lies lower on the ramp, where it rises faster; the anchor's own slope is the right one (build 79) |
 | `LC: no GPS fix or no 1PPS — skipping picDIV arm (phase may be unsynced)` · `LC: rate not verified in band …` · `LC: no rate measurement — using commanded … ns/s` · `LC: no 100 s average yet — retrying.` | `LC` goes on with less to go on; a `WEAK` result may follow |
 
 **The span jumper (Part 7, Output)**

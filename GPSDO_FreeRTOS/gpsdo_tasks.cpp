@@ -1,7 +1,7 @@
 /**
  * gpsdo_tasks.cpp — Sensor, Display and Uptime tasks
  *
- * Part of GPSDO v1.10.77rt
+ * Part of GPSDO v1.10.79rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -105,6 +105,23 @@ volatile bool g_ltic_kept      = false;
  * paths then agree with each other and with the loop by construction,
  * whenever they happen to be drawn. */
 static float  s_ltic_qerr_ns   = 0.0f;
+/* ...and whether it WAS the receiver's (build 79). The latch holds 0 both
+ * for "no qErr" and for a qErr of zero; the report prints this pair - the
+ * one dph subtracted - and LC pairs it with the reading. */
+static bool   s_ltic_qerr_ok   = false;
+/* EACH READING AND ITS qErr, AS ONE (build 79). LC fits its ramp against a
+ * time axis that the receiver's sawtooth has been taken out of, so it needs
+ * the reading and the qErr latched with it from the same pulse - read in two
+ * steps from another task, a publication between the steps would pair a
+ * reading with its neighbour's qErr. The control task reads them through
+ * ltic_reading_get(); seq says whether a reading is a new one. */
+static ltic_reading_t s_ltic_reading;
+void ltic_reading_get(ltic_reading_t *out)
+{
+    taskENTER_CRITICAL();
+    *out = s_ltic_reading;
+    taskEXIT_CRITICAL();
+}
 
 /* THE READ, BUILD 62: AT THE EDGE, ON A QUIET CHIP, WITHOUT analogRead().
  *
@@ -904,20 +921,32 @@ void ltic_read_fast(bool synced)
         s_ltic_counts.kept++;
         ubx_timtp_latch_keep(gFreqSnap.ppscount);
     } else {
+        s_ltic_qerr_ok = g_qerr_enable && g_qerr_valid;   /* as the next line asks */
         s_ltic_qerr_ns = ubx_timtp_correction_ns();   /* this pulse's, latched */
         /* ...and tell the loop which pulse it belongs to, so it can use THIS
          * number instead of re-deriving one that measured 3x noisier. See
          * ubx_timtp_latch(). */
         ubx_timtp_latch(gFreqSnap.ppscount);
     }
+    taskENTER_CRITICAL();
+    s_ltic_reading.seq++;
+    s_ltic_reading.volts   = g_ltic_voltage;
+    s_ltic_reading.qerr_ns = s_ltic_qerr_ns;
+    s_ltic_reading.qerr_ok = s_ltic_qerr_ok;
+    s_ltic_reading.kept    = kept;
+    taskEXIT_CRITICAL();
 
 #ifdef GPSDO_LTIC_ACTIVE_RESET
     /* ACTIVE DISCHARGE, FOR BOTH DETECTOR VARIANTS. We read first (above),
      * THEN pulse PA1 low to zero the cap, then hand the pin straight back to
      * analogue input, so the next pulse charges it from a clean 0 V. This
-     * runs ~0.2 ms after the edge, when the pulse (about a microsecond at
-     * lock, ~3 us at the edge of the band) has long ended and the burst is
-     * in, and ~1 s before the next pulse.
+     * runs once the reading is out, under a millisecond after the edge -
+     * 0.65-0.88 ms on Dan Wiering's scope (08.12, build 78; this comment
+     * said ~0.2 ms): it follows the fit, so it moves with the refits a burst
+     * needs and with whatever else the processor does just after the pulse.
+     * By then the pulse (about a microsecond at lock, ~3 us at the edge of
+     * the band) has long ended and the burst is in, and the next pulse is
+     * ~1 s away.
      *
      * The current-source front end has no leakage path and needs it outright.
      * Up to build 64 this comment said the classic RC Kaashoek detector must
@@ -1284,9 +1313,31 @@ void uptime_tick_pps(void)
      * as everything else the MCU times, and the PPS is the reference, so the
      * difference over a known number of pulses IS the ppm error. Reported by
      * the CLI; nothing in the loop uses it. */
-    static uint32_t chk_ms  = 0;
-    static uint32_t chk_cnt = 0;
-    if (chk_ms == 0u) { chk_ms = gUpPpsMs; chk_cnt = 0u; return; }
+    static uint32_t chk_ms      = 0;
+    static uint32_t chk_cnt     = 0;
+    static uint32_t chk_last_ms = 0;
+
+    const uint32_t interval_ms = gUpPpsMs - chk_last_ms;
+    const bool continuous =
+        chk_last_ms != 0u &&
+        interval_ms >= 900u &&
+        interval_ms <= 1100u;
+
+    chk_last_ms = gUpPpsMs;
+
+    /* A pulse missing, or one taken too early or too late, spoils the window
+     * it falls in: the window starts again from this pulse. The value of the
+     * last complete window stays (build 79) - SW's figure is always that of
+     * the last complete window anyway, and the next one replaces it. Clearing
+     * it, as up to build 78, made SW say "measuring" for 17 minutes after a
+     * pulse that was only handled late: a frequency task held up a few hundred
+     * ms (a flash erase, say) gives intervals of 1300 and 700 ms. Agreed with
+     * Zsolt Zsiros in the review of his PR #5. */
+    if (chk_ms == 0u || !continuous) {
+        chk_ms  = gUpPpsMs;
+        chk_cnt = 0u;
+        return;
+    }
     if (++chk_cnt >= UP_CLKCHK_S) {
         uint32_t elapsed = gUpPpsMs - chk_ms;        /* MCU ms over 1024 GPS s */
         int32_t  err     = (int32_t)elapsed - (int32_t)(UP_CLKCHK_S * 1000u);
@@ -1435,16 +1486,26 @@ static int si(char *buf, int pos, int32_t v)
 }
 
 /* Append unsigned 64-bit */
+/* Append a uint64_t in decimal.
+ *
+ * Up to build 79 this printed the high and the low 32-bit word side by side,
+ * "%lu%010lu": hi * 10^10 + lo, where the number is hi * 2^32 + lo. Right only
+ * below 2^32 - and the RD report's cumulative count (its fourth column) passes
+ * that 429.5 s after boot, and from then on jumped by 10^10 - 2^32 =
+ * 5 705 032 704 at every TIM2 overflow. Seen in Dan Wiering's LC log; only
+ * the printout was wrong, the count itself never was. newlib-nano's printf
+ * has no %llu, so the digits are made here, last one first. Static, as
+ * before, to keep it off the stack of the task that prints the report. */
 static int su64(char *buf, int pos, uint64_t v)
 {
-    static char tmp[22];
-    uint32_t hi = (uint32_t)(v >> 32);
-    uint32_t lo = (uint32_t)(v & 0xFFFFFFFFUL);
-    if (hi > 0)
-        snprintf(tmp, sizeof(tmp), "%lu%010lu", (unsigned long)hi, (unsigned long)lo);
-    else
-        snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)lo);
-    return sa(buf, pos, tmp);
+    static char tmp[21];                 /* 2^64 - 1 has 20 digits */
+    int i = (int)sizeof(tmp) - 1;
+    tmp[i] = '\0';
+    do {
+        tmp[--i] = (char)('0' + (unsigned)(v % 10u));
+        v /= 10u;
+    } while (v != 0u && i > 0);
+    return sa(buf, pos, &tmp[i]);
 }
 
 /* Append double with given decimal places */
@@ -1801,11 +1862,27 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
         }
         /* qErr is shared: the sawtooth is removed from dph whatever is steering
          * (both LTIC branches subtract it), so the log must show what was
-         * subtracted or the phase figure cannot be checked afterwards. */
+         * subtracted or the phase figure cannot be checked afterwards.
+         *
+         * THE LATCHED ONE (build 79). Up to build 78 this printed g_qerr_ns,
+         * the receiver's newest - and the TIM-TP for the NEXT pulse often
+         * lands before the report goes out. dph was right (it subtracts the
+         * latch, s_ltic_qerr_ns), but the column beside it was a pulse ahead:
+         * in 1 % of the seconds of a night on the author's V3 and in 7 of 35
+         * in a capture of Dan Wiering's, and a log in which the two cannot be
+         * matched cannot be checked. Without the detector there is no latch,
+         * and the newest is what there is. */
         if (g_qerr_enable) {                          /* sawtooth correction */
+#ifdef GPSDO_LTIC
+            const bool  q_ok = s_ltic_qerr_ok;
+            const float q_ns = s_ltic_qerr_ns;
+#else
+            const bool  q_ok = g_qerr_valid;
+            const float q_ns = g_qerr_ns;
+#endif
             p=sa(buf,p," qErr=");
-            if (g_qerr_valid) { p=sd(buf,p,(double)g_qerr_ns,1); p=sa(buf,p,"ns"); }
-            else              { p=sa(buf,p,"(wait)"); }
+            if (q_ok) { p=sd(buf,p,(double)q_ns,1); p=sa(buf,p,"ns"); }
+            else      { p=sa(buf,p,"(wait)"); }
         }
     } else {
         p=sa(buf,p,"\r\nLearn: off");
@@ -1889,6 +1966,44 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
     }
 }
 
+/* SECONDS THE COUNTER COULD NOT USE (build 79).
+ *
+ * A report goes out only for a second whose TIM2 count came out within 500
+ * of 10 MHz (gpsdo_freq.cpp), so a stretch of seconds that did not shows in
+ * a log as a hole and nothing more - on the author's V3 on 08.12, twice, five
+ * seconds each, before the detector railed and the divider had to be armed
+ * again. Whether the 1PPS was missing or the 10 MHz into TIM2 was is the
+ * whole question, and the hole cannot say. This line can: one interval of
+ * ~6 s and ~60 000 000 counts is a missing pulse; five of ~1000 ms with
+ * counts near nothing are a missing 10 MHz. Printed before the first report
+ * after the hole, with the human report only (RD is read by programs). */
+static void print_uncounted_note(const FreqUncounted_t *u)
+{
+    /* static, NOT a local: this runs inside vDisplayTask, whose frame is the
+     * one that twenty bytes once took down (see the algo-12 block in
+     * print_human_report). Only the display task calls it. */
+    static char nb[176];
+    int  n = snprintf(nb, sizeof(nb), "PPS: %lu interval%s not counted since the last report - TIM2 ",
+                      (unsigned long)u->n, (u->n == 1u) ? "" : "s");
+    if (n > 0 && n < (int)sizeof(nb))
+        n += snprintf(nb + n, sizeof(nb) - (size_t)n,
+                      (u->cnt_min == u->cnt_max) ? "%lu" : "%lu..%lu",
+                      (unsigned long)u->cnt_min, (unsigned long)u->cnt_max);
+    if (n > 0 && n < (int)sizeof(nb))
+        n += snprintf(nb + n, sizeof(nb) - (size_t)n,
+                      (u->ms_min == u->ms_max) ? " counts in %lu ms" : " counts in %lu..%lu ms",
+                      (unsigned long)u->ms_min, (unsigned long)u->ms_max);
+    if (n > 0 && n < (int)sizeof(nb))
+        n += snprintf(nb + n, sizeof(nb) - (size_t)n,
+                      " (expected 10000000 +-500 in about 1000 ms)\r\n");
+    if (n <= 0) return;
+    if (n >= (int)sizeof(nb)) n = (int)sizeof(nb) - 1;
+    if (xSemaphoreTake(xSerialMutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+        report_write((const uint8_t *)nb, n);
+        xSemaphoreGive(xSerialMutex);
+    }
+}
+
 /* ======================================================================
  * LCD 20x4 I2C  (PCF8574T expander, hd44780 library)
  *
@@ -1939,8 +2054,8 @@ static void print_human_report(const GpsData_t *g, const FreqSnap_t *f,
  *   Page A — GPS focus:
  *     Row 0: LMT:hh:mm:ss DAY      (local time + day; version shown 2 s at boot)
  *     Row 1: F 9999999.9999Hz      (frequency, best precision + Hz at pos 14-15)
- *     Row 2: La  52.12345          (latitude  OR "GPS: acquiring")
- *     Row 3: Lo  23.12345          (longitude OR "Sat: XX        ")
+ *     Row 2: La  dd.ddddd          (latitude  OR "GPS: acquiring")
+ *     Row 3: Lo  dd.ddddd          (longitude OR "Sat: XX        ")
  *     Row 4: Al  175m Sat: 9       (alt+sats  OR BMP temp+pres)
  *     Row 5: Up 000d 00:00:00      (uptime)
  *     Row 6: 12:34:56  23.4C       (UTC time + AHT temperature)
@@ -4667,6 +4782,12 @@ void vDisplayTask(void *pvParameters)
             static uint32_t s_last_report_pps = 0xFFFFFFFFu;
             if (snap_f.ppscount != s_last_report_pps) {
                 s_last_report_pps = snap_f.ppscount;
+                /* Taken at every report, printed with the human one: what
+                 * it says is "since the last report" (build 79). static for
+                 * the display task's stack, as nb in print_uncounted_note(). */
+                static FreqUncounted_t unc;
+                if (freq_take_uncounted(&unc) && !(bits & EVT_REPORT_TAB))
+                    print_uncounted_note(&unc);
                 if (bits & EVT_REPORT_TAB)
                     print_tab_report  (&snap_g, &snap_f, &snap_c, &snap_u);
                 else

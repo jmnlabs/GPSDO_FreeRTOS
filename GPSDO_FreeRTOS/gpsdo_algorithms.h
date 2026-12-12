@@ -2,7 +2,7 @@
  * gpsdo_algorithms.h — Control loop algorithm declarations and tunable
  * parameters
  *
- * Part of GPSDO v1.10.77rt
+ * Part of GPSDO v1.10.78rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -281,7 +281,8 @@ void mlacc_get_stats(mlacc_stats_t *out);
 bool mlacc_locked(void);
 bool kf_locked(void);
 extern int16_t g_last_offset;
-extern int32_t g_mlacc_lim[MLACC_LEVELS];   /* per-level phase limits [ns] */
+extern int32_t g_mlacc_lim[MLACC_LEVELS];   /* configured MLP limits [accumulator units] */
+const int32_t *mlacc_effective_limits(void); /* active threshold table */
 extern float   g_mlacc_gain;                /* LSB per ns, 0 = auto from CT */
 extern uint8_t g_mlacc_run_level;
 /* MM: how a correction reaches the pin. CALM ramps it at 1 LSB/s and takes the
@@ -302,11 +303,9 @@ extern uint8_t g_mlacc_mode;
  * oscillator. A workshop board wants the measured gain with hand-set
  * limits, a combination MG alone cannot express.
  *
- * MLACC_THR_FOLLOW keeps the two coupled as MG alone always has (MG 0
- * -> formula, MG > 0 -> stored), so every existing installation is
- * unaffected until MF is set to something else. */
+ * MLACC_THR_FOLLOW selects the sigma formula independently of MG. */
 enum {
-    MLACC_THR_FOLLOW   = 0,  /* as before: MG 0 -> formula, MG > 0 -> stored  */
+    MLACC_THR_FOLLOW   = 0,  /* default: sigma formula, independent of MG    */
     MLACC_THR_STORED   = 1,  /* the table in flash / MLP, whatever MG says    */
     MLACC_THR_SIGMA    = 2,  /* the white-noise formula, whatever MG says     */
     MLACC_THR_MEASURED = 3,  /* fitted from the per-level spread — see .cpp   */

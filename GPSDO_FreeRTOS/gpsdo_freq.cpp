@@ -1,7 +1,7 @@
 /**
  * gpsdo_freq.cpp — vFreqRelayTask — frequency measurement processing
  *
- * Part of GPSDO v1.10.77rt
+ * Part of GPSDO v1.10.79rt
  * Author:   J. M. Niewiński
  * GitHub:   https://github.com/jmnlabs/GPSDO_FreeRTOS
  * Based on: GPSDO v0.06c by André Balsa
@@ -18,6 +18,7 @@
 
 #include "gpsdo_config.h"
 #include "gpsdo_state.h"
+#include <Arduino.h>   /* millis(): the length of an uncounted interval (build 79) */
 #include <string.h>
 
 /* -----------------------------------------------------------------------
@@ -138,6 +139,51 @@ void gpsdo_calc_averages(FreqData_t *f)
 }
 
 /* -----------------------------------------------------------------------
+ * PPS INTERVALS THE COUNTER COULD NOT USE (build 79)
+ *
+ * An interval whose count falls outside FREQ_LOWER..FREQ_UPPER is not
+ * counted - no average, no ppscount, and so no report for that second - and
+ * until build 78 nothing said so: a stretch of them showed in a log only as
+ * a hole. Kept here, under xFreqMutex, with each interval's count and its
+ * length by the MCU clock, which between them tell a missing 1PPS (one long
+ * interval) from a missing 10 MHz (counts near nothing, a second apart);
+ * print_uncounted_note() in gpsdo_tasks.cpp prints them before the next
+ * report. The first interval after a boot or a flush has no start and is
+ * not one of them.
+ * ----------------------------------------------------------------------- */
+static FreqUncounted_t s_unc;
+static uint32_t        s_evt_ms;     /* millis() at the last event, 0 none */
+
+static void note_uncounted(uint64_t counted, uint32_t ms)
+{
+    const uint32_t c = (counted > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (uint32_t)counted;
+    if (s_unc.n == 0u) {
+        s_unc.cnt_min = s_unc.cnt_max = c;
+        s_unc.ms_min  = s_unc.ms_max  = ms;
+    } else {
+        if (c  < s_unc.cnt_min) s_unc.cnt_min = c;
+        if (c  > s_unc.cnt_max) s_unc.cnt_max = c;
+        if (ms < s_unc.ms_min)  s_unc.ms_min  = ms;
+        if (ms > s_unc.ms_max)  s_unc.ms_max  = ms;
+    }
+    if (s_unc.n < 0xFFFFFFFFu) s_unc.n++;
+}
+
+bool freq_take_uncounted(FreqUncounted_t *out)
+{
+    bool any = false;
+    if (xSemaphoreTake(xFreqMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+        if (s_unc.n) {
+            *out = s_unc;
+            memset(&s_unc, 0, sizeof(s_unc));
+            any = true;
+        }
+        xSemaphoreGive(xFreqMutex);
+    }
+    return any;
+}
+
+/* -----------------------------------------------------------------------
  * vFreqRelayTask
  * ----------------------------------------------------------------------- */
 extern bool ltic_edge_sync(void);
@@ -184,6 +230,12 @@ void vFreqRelayTask(void *pvParameters)
 
             FreqData_t *f = &gFreq;
 
+            /* This event's distance from the last one, by the MCU clock -
+             * for the record of uncounted intervals above (build 79). */
+            const uint32_t now_ms = millis();
+            const uint32_t evt_ms = s_evt_ms ? (uint32_t)(now_ms - s_evt_ms) : 0u;
+            s_evt_ms = now_ms ? now_ms : 1u;
+
             if (f->flush_requested) {
                 flush_ring_buffers_locked(f);
                 update_snap(f);
@@ -224,8 +276,12 @@ void vFreqRelayTask(void *pvParameters)
 
                     /* Update display snapshot while still holding mutex */
                     update_snap(f);
+                } else if (f->prevfcount64 != 0) {
+                    note_uncounted(diff, evt_ms);
                 }
                 f->prevfcount64 = f->fcount64;
+            } else if (f->prevfcount64 != 0) {
+                note_uncounted(0, evt_ms);     /* TIM2 did not move at all */
             }
             f->previousfcount = f->lsfcount;
 

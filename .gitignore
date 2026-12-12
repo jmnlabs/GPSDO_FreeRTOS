@@ -1,0 +1,43 @@
+# --- Arduino / build output -------------------------------------------------
+# The IDE drops a build/ tree inside the sketch folder. It is several megabytes
+# of object files that rebuild from source in seconds, and it changes on every
+# compile, so it has no business in history.
+build/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.lst
+
+# --- tooling scratch --------------------------------------------------------
+__pycache__/
+*.pyc
+# md2pdf writes its intermediate HTML here; the PDFs themselves ARE committed,
+# because they are what people download.
+doc/pdf-build/
+
+# --- working material, deliberately not published ---------------------------
+# doc/ holds the manuals AND the project's correspondence, audits and to-do
+# lists. The first group is documentation; the second is working material that
+# names people and quotes private mail, and it should not be published by a
+# careless `git add .`. Move anything here into doc/ proper once you have read
+# it and decided it belongs in public.
+doc/reply_*.md
+doc/brief_*.md
+doc/mail_*.md
+doc/AUDIT_*.md
+doc/TODO_*.md
+doc/forum_post_*.md
+doc/*.patch
+doc/v105_line_changelogs_backup/
+
+# --- editors and operating systems ------------------------------------------
+*.bak
+*~
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,7 +1,7 @@
 /* ======================================================================
  * gpsdo_span.h  —  two EFC spans, two calibrations, one jumper on PB14
  *
- * Part of GPSDO v1.10.77rt
+ * Part of GPSDO v1.10.79rt
  *
  * WHAT THIS IS FOR
  * ----------------
@@ -11,9 +11,9 @@
  * prototype's shifter measured 4.03:1 with a DMM — but it also narrows
  * how far the loop can reach, and after a cold start the oscillator's
  * retrace can walk a fifth of the reduced window in a day. So the board
- * acquires on the full span and runs on the reduced one, and the jumper
- * (J16 on the V3 sheet) that selects between them gets a second pole to
- * PB14 so the firmware knows which it is looking at.
+ * acquires on the full span and runs on the reduced one, and the jumper that
+ * selects between them gets a second pole to PB14 so the firmware knows which
+ * it is looking at.
  *
  * The two spans have different plants. CT measures K, the hertz per 16-bit
  * LSB, and everything the loops do is scaled by it; on a V3 board, both

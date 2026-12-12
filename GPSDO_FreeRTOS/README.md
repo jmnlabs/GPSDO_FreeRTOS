@@ -1,4 +1,4 @@
-# GPSDO v1.10.77rt
+# GPSDO v1.10.79rt
 
 <!-- Kept twice: README.md at the repository root and a copy in GPSDO_FreeRTOS/,
      the sketch folder, which the release zip also carries. The copy differs
@@ -30,7 +30,11 @@ Algorithm 13 (Kalman filter) is original to this project. The algorithm-10
 10–12, by **Dan Wiering**, whose rubidium-referenced ADEV runs shaped both
 loops. Build 68's PPS-qualified holdover, `LC`'s arm-and-wait, the per-port
 telemetry and the faster GPS tunnel — and the idea of the LM75 — come from the
-fork of **Zsolt Zsiros** (ZsZs73), who found each of them on his own board.
+fork of **Zsolt Zsiros** (ZsZs73), who found each of them on his own board; so
+do build 78's fixes to algorithm 12's frequency trim and limit table and to the
+MCU clock reading, and build 79's sweep rate from the counter and sawtooth
+correction in `LC`, the warm hand-over to algorithms 12 and 13 and the
+tuner's network port.
 
 ---
 
@@ -68,6 +72,43 @@ New here? Start with the [step-by-step user manual](../doc/MANUAL_EN.md) — it
 walks through the build, the flash, the first calibration and every command
 assuming no prior knowledge. The reference manual in your language covers the
 same ground in more depth.
+
+---
+
+## What's new in v1.10.79rt (builds 78-79, released 2026-12-12)
+
+### Build 79
+
+`GPSDO v1.10.79rt` takes four things from Zsolt Zsiros's fork. `LC` reads its
+sweep rate from the counter over the transit itself — the 100 s average before
+the arm was good only to ±8 % — and takes the receiver's sawtooth out of the
+ramp before fitting it. Algorithm 13 taking over from a locked 11 or 12 starts
+from this second's phase and the counter's 100 s frequency instead of from
+nothing (in simulation the largest DAC move after the switch is about halved), and algorithm 12 taking
+over from a locked 11 or 13 keeps the divider. The tuner connects to a serial
+port across the network (`socket://`, `rfc2217://`). And from Dan Wiering's
+mails and a night's log: the report's `qErr` is now the one `dph` was corrected
+with, seconds the counter could not use get a line of their own instead of a
+silent gap, and a build made without float printf says so at boot. `LC` no
+longer throws away a right anchor slope on a slow ramp (on Dan's board it took
+the detector's ns/V 12 % low), the tuner's algorithm 12 limit boxes hold the
+configured table, and three follow-ups agreed with Zsolt on his pull requests
+#4 and #5 are in. The `RD` report's running counter now prints right past 2^32,
+and section 10.2 of the manual tells how Dan found the noise in his V3's
+detector and what took it out: the hold capacitor on PA1, with only the 1 kΩ in
+front of it. From this release `tools/` is on GitHub as a whole, the host tests
+and their framework included; the zip stays as it was.
+
+### Build 78
+
+`GPSDO v1.10.78rt` takes three fixes from Zsolt Zsiros (pull requests #3–#5).
+Algorithm 12 no longer trims its frequency from a 100 s count that still holds
+the seconds before its own last step: in simulation a phase jump on a settled
+loop took up to 8 hours and 83 picDIV arms to settle again, and now takes under
+a minute, at the price of a slower cold start near the operating point (median
+21 minutes instead of 9). Its limit table keeps what `MLP` sets, so `MF 1`
+gives the stored table again, and `SW`'s MCU clock reading no longer comes out
+about 1000 ppm high after a lost PPS pulse.
 
 ---
 
@@ -624,6 +665,12 @@ tools/              harnesses and analysers: hostcheck, loopsim, lticsim, spansi
 README.md           this file
 .gitignore
 ```
+
+The release zip posted on the forum carries what a user needs: the sketch, the
+manuals, the changelog, the READMEs and the tuner. `tools/` as a whole — the
+host tests and the framework that lifts code out of the firmware for them
+(`tools/hosttests`), the simulators and the analysers — is in this repository;
+take it from here.
 
 Arduino requires the sketch file and the folder holding it to share a name,
 which is why the repository root and the sketch folder are both called
